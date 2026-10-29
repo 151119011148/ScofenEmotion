@@ -178,4 +178,25 @@ class FirstBoardScreenServiceRuleTest {
         assertEquals(new BigDecimal("10.008"),
                 FirstBoardScreenService.annualLine(flat(249, "10.000"), new BigDecimal("12.000")));
     }
+
+    /**
+     * 回补历史日时的复权底对账。日 K 是前复权、池内收盘是当天真实成交价：
+     * 判当天两者相等（复权因子锚在最新一天），判<b>那之后除过权</b>的日子两者差一个因子，
+     * 此时 249 根与当日价不在一个底上，比出来的年线是编的。
+     */
+    @Test
+    void annualLineIsRefusedWhenExRightsShiftedTheSeriesBase() {
+        // 当日之后 10 送 10：序列里那天的收盘被缩到一半
+        assertTrue(FirstBoardScreenService.fqBaseMismatch(new BigDecimal("12.000"),
+                new BigDecimal("6.000")));
+        // 判当天（或那之后没除权）：两个来源给的是同一个价，容差之内不算对不上
+        assertFalse(FirstBoardScreenService.fqBaseMismatch(new BigDecimal("12.000"),
+                new BigDecimal("12.000")));
+        // 收盘只录到分，四舍五入的差够不到千分之五这条线
+        assertFalse(FirstBoardScreenService.fqBaseMismatch(new BigDecimal("12.000"),
+                new BigDecimal("11.995")));
+        // 序列里没有当日那根（15:30 上游还没发布当天日线）＝没什么可对账，照常判
+        assertFalse(FirstBoardScreenService.fqBaseMismatch(new BigDecimal("12.000"), null));
+        assertFalse(FirstBoardScreenService.fqBaseMismatch(null, new BigDecimal("12.000")));
+    }
 }

@@ -85,6 +85,18 @@ public interface MarketStockMapper extends BaseMapper<MarketStock> {
     List<LocalDate> listDetailDatesBetween(@Param("from") LocalDate from, @Param("to") LocalDate to);
 
     /**
+     * [from,to] 内<b>涨停池有真实行情</b>的交易日，升序。首板筛选回补用它定日子。
+     *
+     * <p>两个非空条件是查询的一部分：2026-08-03 之前的「名义天梯」行只有名称与板高，
+     * 收盘价和涨幅都是 NULL。那些天既判不出年线（没有当日收盘）也判不出天梯题材，
+     * 放它进回补名单，写出来的是一批「全部未通过」——看着像结论，其实是缺数。
+     */
+    @Select("SELECT DISTINCT trade_date FROM t_market_stock "
+            + "WHERE pool='ZT' AND trade_date BETWEEN #{from} AND #{to} "
+            + "AND close_price IS NOT NULL AND change_pct IS NOT NULL ORDER BY trade_date")
+    List<LocalDate> listZtDetailDates(@Param("from") LocalDate from, @Param("to") LocalDate to);
+
+    /**
      * 日期区间内每天的最高连板高度及打到这个高度的个股（涨停池）。供连板高度曲线用，一条 SQL 出 N 天数据，
      * 避免逐日调 snapshot 的 N 次往返。
      *

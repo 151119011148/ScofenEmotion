@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.emotion.entity.FirstBoardScreen;
 import com.emotion.entity.MarketStock;
 import com.emotion.entity.StockConcept;
+import com.emotion.exception.BizException;
 import com.emotion.mapper.FirstBoardScreenMapper;
 import com.emotion.mapper.MarketStockMapper;
 import com.emotion.mapper.StockConceptMapper;
@@ -11,6 +12,7 @@ import com.emotion.market.TencentClient;
 import com.emotion.market.TencentClient.DayBar;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -25,6 +27,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 首板筛选器：当天涨停的首板里，哪些<b>站上 250 日均线</b>、且它的通达信题材
@@ -58,23 +62,31 @@ public class FirstBoardScreenService {
      * 给少了会让一只停牌不多的票判成「没有年线」，那是判据错了而不是数据缺。
      */
     private static final int LOOKBACK_DAYS = 400;
+    /** 复权底对账的容差：千分之五以内算同一个价。见 {@link #fqBaseMismatch}。 */
+    private static final BigDecimal FQ_TOLERANCE = new BigDecimal("0.005");
 
     private final MarketStockMapper marketStockMapper;
     private final StockConceptMapper stockConceptMapper;
     private final FirstBoardScreenMapper screenMapper;
     private final DailyBarService dailyBarService;
     private final IndustryClassifyService industryClassify;
+    private final ExecutorService executor;
+
+    /** 同一时刻只放一个区间回补在跑。见 {@link #startBackfill}。 */
+    private final AtomicBoolean backfilling = new AtomicBoolean(false);
 
     public FirstBoardScreenService(MarketStockMapper marketStockMapper,
                                    StockConceptMapper stockConceptMapper,
                                    FirstBoardScreenMapper screenMapper,
                                    DailyBarService dailyBarService,
-                                   IndustryClassifyService industryClassify) {
+                                   IndustryClassifyService industryClassify,
+                                   @Qualifier("marketExecutor") ExecutorService executor) {
         this.marketStockMapper = marketStockMapper;
         this.stockConceptMapper = stockConceptMapper;
         this.screenMapper = screenMapper;
         this.dailyBarService = dailyBarService;
         this.industryClassify = industryClassify;
+        this.executor = executor;
     }
 
     /**
@@ -91,6 +103,12 @@ public class FirstBoardScreenService {
         List<MarketStock> firsts = new ArrayList<>();
         List<String> ladderCodes = new ArrayList<>();
         for (MarketStock m : zt) {
+            // 名义天梯那批行只有名称和板高，收盘与涨幅都是 NULL：判不出年线（没有当日收盘），
+            // 报不出天梯题材（它本来就该被当成缺数而不是「这个题材没人顶板」）。放它进判定，
+            // 写出来的是一整页「全部未通过」——看着像结论，其实是缺数。
+            if (m.getClosePrice() == null || m.getChangePct() == null) {
+                continue;
+            }
             int n = m.getConsecutive() == null ? 1 : m.getConsecutive();
             if (n == 1) {
                 firsts.add(m);
@@ -98,8 +116,12 @@ public class FirstBoardScreenService {
                 ladderCodes.add(m.getCode());
             }
         }
+        if (firsts.isEmpty() && ladderCodes.isEmpty()) {
+            log.info("{} 涨停池只有名义天梯行，首板筛选不写（保留旧行）", date);
+            return new ArrayList<>();
+        }
         if (firsts.isEmpty()) {
-            // 当天有涨停明细但一只首板都没有：判定确实是「空」，把旧行清掉不留假名单
+            // 当天有真实涨停明细但一只首板都没有：判定确实是「空」，把旧行清掉不留假名单
             screenMapper.deleteByDate(date);
             return new ArrayList<>();
         }
@@ -120,24 +142,86 @@ public class FirstBoardScreenService {
         for (MarketStock m : firsts) {
             List<String> own = conceptsByCode.getOrDefault(m.getCode(), Collections.emptyList());
             // 只有题材空白者才值得为它打一趟上游
-            List<BigDecimal> prior = blankTheme(own, ladderConcepts)
-                    ? annualCloses(m.getCode(), date)
+            Series series = blankTheme(own, ladderConcepts)
+                    ? closesThrough(m.getCode(), date)
                     : null;
+            List<BigDecimal> prior = series == null ? null : series.prior;
+            if (series != null && fqBaseMismatch(m.getClosePrice(), series.closeOnDay)) {
+                log.warn("{} {} 复权底对不上：日 K 当日收盘 {}、池内收盘 {}（那之后除过权），不判年线",
+                        date, m.getCode(), series.closeOnDay, m.getClosePrice());
+                prior = null;
+            }
             rows.add(evaluate(m, own, ladderConcepts, prior));
         }
         rows.sort(Comparator.comparing(FirstBoardScreen::getPassed).reversed()
                 .thenComparing(FirstBoardScreen::getCode));
 
         replace(date, rows);
+        log.info("{} 首板筛选：{} 只首板，天梯覆盖 {} 个题材，通过 {} 只",
+                date, rows.size(), ladderConcepts.size(), countPassed(rows));
+        return rows;
+    }
+
+    /** 区间内有真实涨停明细（可判）的交易日，升序。 */
+    public List<LocalDate> screenableDates(LocalDate from, LocalDate to) {
+        return marketStockMapper.listZtDetailDates(from, to);
+    }
+
+    /**
+     * 回补一个区间：逐日判定并整日替换落库，<b>在后端进程内异步跑</b>，返回它接管的日子列表。
+     *
+     * <p>为什么异步：一天几次上游、一个区间几十天，同步等一定撞上 Nginx 给 {@code /api} 的
+     * 60s {@code proxy_read_timeout}——活还在跑，人却被报成失败。
+     *
+     * <p>为什么一次只放一个：不同日子互不相干，但同一个区间点两次会抢同一天的「先删后插」，
+     * 删与插交错时唯一键 {@code uk_date_code} 会撞。挡在门口比事后解释便宜。
+     *
+     * <p>逐日兜异常：某天取数失败不该把其余日子一起带下水，缺口照旧是「那天没有行」，
+     * 再提交一次同一区间就补上（{@code screen} 是整日替换，可重复执行）。
+     */
+    public List<LocalDate> startBackfill(LocalDate from, LocalDate to) {
+        if (!backfilling.compareAndSet(false, true)) {
+            throw new BizException("已经有一批首板筛选在跑，等它结束再提交（进度看后端日志）");
+        }
+        List<LocalDate> dates;
+        try {
+            dates = screenableDates(from, to);
+        } catch (RuntimeException e) {
+            backfilling.set(false);
+            throw e;
+        }
+        if (dates.isEmpty()) {
+            backfilling.set(false);
+            return dates;
+        }
+        executor.submit(() -> {
+            try {
+                int done = 0;
+                for (LocalDate d : dates) {
+                    try {
+                        List<FirstBoardScreen> rows = screen(d);
+                        log.info("首板回补 {}/{} {}：判 {} 只，通过 {} 只",
+                                ++done, dates.size(), d, rows.size(), countPassed(rows));
+                    } catch (RuntimeException e) {
+                        log.warn("首板回补 {} 失败：{}", d, e.toString());
+                    }
+                }
+                log.info("首板回补结束：{} 天", dates.size());
+            } finally {
+                backfilling.set(false);
+            }
+        });
+        return dates;
+    }
+
+    private static int countPassed(List<FirstBoardScreen> rows) {
         int passed = 0;
         for (FirstBoardScreen r : rows) {
             if (Boolean.TRUE.equals(r.getPassed())) {
                 passed++;
             }
         }
-        log.info("{} 首板筛选：{} 只首板，天梯覆盖 {} 个题材，通过 {} 只",
-                date, rows.size(), ladderConcepts.size(), passed);
-        return rows;
+        return passed;
     }
 
     /** 当日留档（含未通过的）。读侧不打上游、不重算。 */
@@ -266,26 +350,54 @@ public class FirstBoardScreenService {
         return out;
     }
 
-    /** 严格早于当天的已发布收盘，升序。取不到返回空列表（判成「没有年线」，不猜）。 */
-    private List<BigDecimal> annualCloses(String code, LocalDate date) {
-        List<BigDecimal> closes = new ArrayList<>();
+    /** 一只票的一段日 K：严格早于当天的收盘（升序），以及序列里<b>当天那根</b>的收盘（没有则 null）。 */
+    private static class Series {
+        private final List<BigDecimal> prior = new ArrayList<>();
+        private BigDecimal closeOnDay;
+    }
+
+    /** 取不到就返回空序列（判成「没有年线」，不猜）。 */
+    private Series closesThrough(String code, LocalDate date) {
+        Series out = new Series();
         List<DayBar> bars;
         try {
             bars = dailyBarService.bars(TencentClient.symbolOf(code),
                     date.minusDays(LOOKBACK_DAYS), date);
         } catch (RuntimeException e) {
             log.warn("首板筛选取日 K 失败 code={} date={}：{}", code, date, e.toString());
-            return closes;
+            return out;
         }
         if (bars == null) {
-            return closes;
+            return out;
         }
         for (DayBar b : bars) {
-            if (b.getDate() != null && b.getDate().isBefore(date) && b.getClose() != null) {
-                closes.add(b.getClose());
+            if (b.getDate() == null || b.getClose() == null) {
+                continue;
+            }
+            if (b.getDate().isBefore(date)) {
+                out.prior.add(b.getClose());
+            } else if (b.getDate().equals(date)) {
+                out.closeOnDay = b.getClose();
             }
         }
-        return closes;
+        return out;
+    }
+
+    /**
+     * 复权底对账：日 K 序列是<b>前复权</b>，池子里的 {@code close_price} 是<b>当天真实成交价</b>。
+     *
+     * <p>判当天时两者天然相等（复权因子就锚在最新一天）；<strong>判历史日不一定</strong>——
+     * 只要那天之后发生过除权除息，上游会把这段历史整体缩放，而当日成交价没有。
+     * 此时 249 根收盘与当日价不在一个底上，比出来的「站上／跌破年线」是编的，所以宁可判
+     * 「没有年线」。取千分之五：四块钱的票上收盘价只录到分，四舍五入的差远够不到这条线，
+     * 而一次真正的除权至少差出几个点。
+     */
+    static boolean fqBaseMismatch(BigDecimal poolClose, BigDecimal seriesClose) {
+        if (poolClose == null || seriesClose == null || poolClose.signum() <= 0) {
+            return false;
+        }
+        return seriesClose.subtract(poolClose).abs()
+                .compareTo(poolClose.multiply(FQ_TOLERANCE)) > 0;
     }
 
     private List<MarketStock> listPool(LocalDate date, String pool) {
