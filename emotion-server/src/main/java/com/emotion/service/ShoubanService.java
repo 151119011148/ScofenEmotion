@@ -107,10 +107,11 @@ public class ShoubanService {
             return;
         }
         Map<String, FirstBoardScreen> byCode = new HashMap<>();
+        vo.setScreenPassedCount(0);
         for (FirstBoardScreen r : rows) {
             byCode.put(r.getCode(), r);
             if (Boolean.TRUE.equals(r.getPassed())) {
-                vo.setScreenPassedCount(vo.getScreenPassedCount() == null ? 1 : vo.getScreenPassedCount() + 1);
+                vo.setScreenPassedCount(vo.getScreenPassedCount() + 1);
             }
             if (vo.getLadderConceptCount() == null && r.getLadderConcepts() != null) {
                 vo.setLadderConceptCount(r.getLadderConcepts());
