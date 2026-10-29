@@ -310,12 +310,13 @@ public class WaveRiderEngine {
 
         // ---- 第二条来源：题材空白 + 站上年线的首板，追加在身位清单之后
         if (cfg.isIncludeFirstBoard() && cfg.getFirstBoardLimit() > 0) {
+            // 起点必须在看追加之前取：跟着正在变长的 rows 走，序号会跳成 8、10、12
+            int base = rows.size();
             List<CandidateStock> extra = firstBoardSource(strategyId, tradeDate, runId, cfg,
                     pool, rows, temperature, tempScale, funnel, warnings);
             for (int i = 0; i < extra.size(); i++) {
-                CandidateStock c = extra.get(i);
-                c.setRankNo(rows.size() + i + 1);
-                rows.add(c);
+                extra.get(i).setRankNo(base + i + 1);
+                rows.add(extra.get(i));
             }
         }
         return rows;
