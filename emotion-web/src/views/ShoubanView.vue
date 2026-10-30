@@ -133,11 +133,11 @@
       <p v-else class="signal-empty">两维都出分后计算背离度……</p>
     </section>
 
-    <!-- 年线独苗：T 日首板 ∩ 收盘站上 250 日均线。题材只留档展示，不再是门槛。
-         判据原文（250 日、含当日）只给超管；名单与读数是结果，谁都能看。 -->
+    <!-- 高低切年线种子：T 日首板 ∩ 收盘站上 250 日均线。题材不管取舍，只决定这块的先后（screenTier）。
+         判据原文（250 日、含当日、三档怎么排）只给超管；名单与读数是结果，谁都能看。 -->
     <section class="block list-block">
       <div class="block-head list-head" @click="screenOpen = !screenOpen">
-        <h3>年线独苗 <span class="fold-tag ok-tag">{{ screenOpen ? '收起 ▲' : '展开 ▼' }}</span></h3>
+        <h3>高低切年线种子 <span class="fold-tag ok-tag">{{ screenOpen ? '收起 ▲' : '展开 ▼' }}</span></h3>
         <span v-if="screenReady" class="list-count ok-text">{{ screenedPassed.length }} 只</span>
         <span v-else class="list-count muted-text">未判</span>
       </div>
@@ -156,6 +156,7 @@
             <span class="chip-name tape-link" @click="openStockTape(r.code, r.name, date)">{{ r.name }}</span>
             <span class="chip-code tape-link" @click="openStockTape(r.code, r.name, date)">{{ r.code }}</span>
             <span class="chip-industry" :class="{ 'in-main': r.inMain }">{{ r.industry || '—' }}</span>
+            <span v-if="TIER_LABEL[r.screenTier]" class="chip-tier">{{ TIER_LABEL[r.screenTier] }}</span>
             <span class="chip-concepts">{{ conceptText(r.concepts) }}</span>
             <span class="chip-above">年线上方 {{ signedNum(r.aboveMaPct) }}%</span>
             <span class="chip-line">收盘 {{ numText(r.closePrice) }} / 年线 {{ numText(r.ma250) }}</span>
@@ -166,7 +167,8 @@
           </div>
         </div>
         <p class="screen-foot" v-if="$canRule && screenReady && vo.ladderConceptCount != null">
-          题材只是背景读数：当天 {{ nz(vo.ladderConceptCount) }} 个题材由连板股占着，不参与取舍
+          题材不参与取舍，只排先后：梯队里完全没有该题材的拍最前，其次是与当日最高板同一口题材的，
+          其余按封单强度。当天 {{ nz(vo.ladderConceptCount) }} 个题材由连板股占着
         </p>
       </div>
     </section>
@@ -254,7 +256,7 @@ const curveRows = ref([])
 const scoreOpen = ref(false)
 const sealedOpen = ref(false)
 const bombedOpen = ref(false)
-// 年线独苗是这页的结论位，不是附属明细：默认展开
+// 高低切年线种子是这页的结论位，不是附属明细：默认展开
 const screenOpen = ref(true)
 
 const summary = computed(() => vo.value?.summary || null)
@@ -262,9 +264,20 @@ const sealedRows = computed(() => vo.value?.sealed || [])
 const bombedRows = computed(() => vo.value?.bombed || [])
 const prevReady = computed(() => vo.value?.prevAvailable === true)
 
-/* ---- 年线独苗：判据在 15:30 选股链路里算好落库，这里只读 ---- */
+/* ---- 高低切年线种子：判据在 15:30 选股链路里算好落库，这里只读 ---- */
 const screenReady = computed(() => vo.value?.screenAvailable === true)
-const screenedPassed = computed(() => sealedRows.value.filter((r) => r.screenPassed === true))
+/** 档位标。1 是天梯里完全没有该题材，2 是撞上当天最高板那一口，3 是其余。 */
+const TIER_LABEL = { 1: '梯队空白', 2: '同最高板', 3: '其余' }
+/** 判不了题材的老行与无概念行都排最后，别混进前排。 */
+function tierRank(t) {
+  return t == null ? 99 : t
+}
+const screenedPassed = computed(() =>
+  sealedRows.value
+    .filter((r) => r.screenPassed === true)
+    // Array.sort 是稳定的：档位只把先后叠在封住名单自己的顺序上，同档之间一字不动
+    .slice()
+    .sort((a, b) => tierRank(a.screenTier) - tierRank(b.screenTier)))
 
 /** 概念一行摆不下：前两条点名，其余只报只数。 */
 function conceptText(list) {
@@ -538,8 +551,9 @@ watch(date, load)
 .chip-fail .chip-name { color: #94a3b8; font-weight: 500; }
 .chip-pullback { color: #fca5a5; font-size: 11px; }
 
-/* 年线独苗：绿边区别于封住/未封住两表 */
+/* 高低切年线种子：绿边区别于封住/未封住两表 */
 .chip-screen { border-color: #2f5a4a; background: rgba(110, 231, 183, .05); }
+.chip-tier { color: #94a3b8; font-size: 11px; background: rgba(148, 163, 184, .12); border-radius: 6px; padding: 1px 6px; }
 .chip-concepts { color: #7dd3fc; font-size: 11px; }
 .chip-above { color: #6ee7b7; font-size: 11px; font-weight: 600; }
 .chip-line { color: #7c8794; font-size: 11px; font-family: ui-monospace, Menlo, Consolas, monospace; }
