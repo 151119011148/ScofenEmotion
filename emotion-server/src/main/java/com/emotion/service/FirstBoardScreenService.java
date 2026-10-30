@@ -31,24 +31,22 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 首板筛选器：当天涨停的首板里，哪些<b>站上 250 日均线</b>、且它的通达信题材
- * <b>在当日连板天梯里一只都没有</b>。
+ * 首板筛选器：当天涨停的首板里，哪些<b>站上 250 日均线</b>。
  *
- * <p>两条判据的分工是刻意的：年线说的是「这只票自己的长期位置」，题材在天梯里没有说的是
- * 「它所在的题材还没有梯队」。合起来就是资金在一个<b>长期趋势之上、当天无人接力</b>的方向上
- * 打新板——这是首板里最值得单独盯的那一批。
+ * <p>判据只剩这一条。它原来还叠着「自己的通达信概念在当日连板天梯里一个都没有」，
+ * 2026-10-30 他去了这一条：题材现在<b>只留档</b>（{@code concepts}／{@code overlap_count}／
+ * {@code ladder_concepts} 三列照写，界面照读），不再决定过与不过。
  *
- * <p>题材口径按他定的走通达信<b>概念板块</b>（{@code t_stock_concept}，V33 那份种子），
- * 不是引擎分组用的二级行业：一只票常挂 1~11 个概念，只要<b>任一</b>概念被当天某只 2 板及以上的票
- * 沾上就判「题材在天梯里」。因此这条闸比按行业判严得多，一天剩 0~3 只是常态而不是异常。
+ * <p>题材口径仍按他定的走通达信<b>概念板块</b>（{@code t_stock_concept}，V33 那份种子），
+ * 不是引擎分组用的二级行业：一只票常挂 1~11 个概念。
  *
  * <p>天梯 = 当日涨停池 {@code consecutive>=2}（与 {@code TiantiService} 铺层的口径同一把尺，
  * 那里层是从当日最高板铺到 2 板）。
  *
- * <p><b>先算便宜的、后算贵的</b>：题材判定只查一次库，年线每只要拉一年日 K。
- * 所以只有题材空白的那几只才会去打上游——把一天几十次往返压到个位数。
- * 代价是同时踩中两条的票只报第一个失败原因（{@code THEME_IN_LADDER}），
- * 它的年线格留空。顺序固定，不随当日数据变。
+ * <p><b>取数成本随这条闸一起没了，要说清</b>：原先「先算便宜的、后算贵的」，只有题材空白者
+ * 才去打上游，一天个位数往返；现在每只首板都要一年日 K，一趟就是几十次。
+ * {@code DailyBarService} 把拉到的都落库、带保鲜期，所以这是<b>一次性</b>成本——
+ * 同一只票保鲜期内再判走库；但整年区间回补的头一遍会明显比原来长。
  */
 @Service
 public class FirstBoardScreenService {
@@ -141,12 +139,10 @@ public class FirstBoardScreenService {
         List<FirstBoardScreen> rows = new ArrayList<>();
         for (MarketStock m : firsts) {
             List<String> own = conceptsByCode.getOrDefault(m.getCode(), Collections.emptyList());
-            // 只有题材空白者才值得为它打一趟上游
-            Series series = blankTheme(own, ladderConcepts)
-                    ? closesThrough(m.getCode(), date)
-                    : null;
-            List<BigDecimal> prior = series == null ? null : series.prior;
-            if (series != null && fqBaseMismatch(m.getClosePrice(), series.closeOnDay)) {
+            // 判据只剩年线，所以每只首板都要这一段一年日 K——原来靠题材闸先筛掉一批的省法没了
+            Series series = closesThrough(m.getCode(), date);
+            List<BigDecimal> prior = series.prior;
+            if (fqBaseMismatch(m.getClosePrice(), series.closeOnDay)) {
                 log.warn("{} {} 复权底对不上：日 K 当日收盘 {}、池内收盘 {}（那之后除过权），不判年线",
                         date, m.getCode(), series.closeOnDay, m.getClosePrice());
                 prior = null;
@@ -229,17 +225,12 @@ public class FirstBoardScreenService {
         return date == null ? new ArrayList<>() : screenMapper.listByDate(date);
     }
 
-    /** 当日通过两条判据的首板：D9 候选池的取数口。 */
+    /** 当日站上 250 日均线的首板：D9 候选池的取数口。 */
     public List<FirstBoardScreen> listPassed(LocalDate date) {
         return date == null ? new ArrayList<>() : screenMapper.listPassedByDate(date);
     }
 
     // ------------------------------------------------------------------ 判据
-
-    /** 题材空白＝这只票有概念可判，且没有一个概念出现在天梯题材并集里。 */
-    private static boolean blankTheme(List<String> own, Set<String> ladderConcepts) {
-        return !own.isEmpty() && overlap(own, ladderConcepts) == 0;
-    }
 
     private static int overlap(List<String> own, Set<String> ladderConcepts) {
         int n = 0;
@@ -254,9 +245,12 @@ public class FirstBoardScreenService {
     /**
      * 一只首板的判定，<b>纯函数</b>：只吃已经取好的数据，不碰库也不碰网络，单测直接喂样本。
      *
+     * <p>题材只留档不参与取舍：{@code own} 空（索引里没这只票）与 {@code hit>0}（撞上当天天梯）
+     * 都照常往下判年线。
+     *
      * @param own            该股所属通达信题材简称（可为空＝索引里没有）
      * @param ladderConcepts 当日天梯（2 板及以上）覆盖的题材并集
-     * @param priorCloses    严格早于当天的收盘价，<b>按日期升序</b>；题材未空白时传 {@code null}
+     * @param priorCloses    严格早于当天的收盘价，<b>按日期升序</b>；复权底对不上时传 {@code null}
      */
     static FirstBoardScreen evaluate(MarketStock m, List<String> own, Set<String> ladderConcepts,
                                      List<BigDecimal> priorCloses) {
@@ -270,18 +264,8 @@ public class FirstBoardScreenService {
         r.setLadderConcepts(ladderConcepts.size());
         r.setClosePrice(m.getClosePrice());
         r.setPassed(false);
+        r.setOverlapCount(overlap(own, ladderConcepts));
 
-        if (own.isEmpty()) {
-            r.setOverlapCount(0);
-            r.setReason(FirstBoardScreen.REASON_NO_CONCEPT);
-            return r;
-        }
-        int hit = overlap(own, ladderConcepts);
-        r.setOverlapCount(hit);
-        if (hit > 0) {
-            r.setReason(FirstBoardScreen.REASON_THEME_IN_LADDER);
-            return r;
-        }
         if (m.getClosePrice() == null) {
             r.setReason(FirstBoardScreen.REASON_NO_CLOSE);
             return r;

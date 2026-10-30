@@ -89,7 +89,7 @@ public class WaveRiderEngine {
     private final DailyBarService dailyBarService;
     /** 节点票身份的唯一出处：与策略选股页那个「节点票」标共用一套匹配，见 {@link #build}。 */
     private final NodeService nodeService;
-    /** 首板来源（题材空白 + 站上年线）的判定留档，只读表：判据见 {@link #firstBoardSource}。 */
+    /** 首板来源（站上年线）的判定留档，只读表：判据见 {@link #firstBoardSource}。 */
     private final FirstBoardScreenService screenService;
     private final ObjectMapper objectMapper;
 
@@ -308,7 +308,7 @@ public class WaveRiderEngine {
             funnel.put("清单上限", rows.size());
         }
 
-        // ---- 第二条来源：题材空白 + 站上年线的首板，追加在身位清单之后
+        // ---- 第二条来源：站上年线的首板，追加在身位清单之后
         if (cfg.isIncludeFirstBoard() && cfg.getFirstBoardLimit() > 0) {
             // 起点必须在看追加之前取：跟着正在变长的 rows 走，序号会跳成 8、10、12
             int base = rows.size();
@@ -358,8 +358,8 @@ public class WaveRiderEngine {
     }
 
     /**
-     * 首板来源：当天涨停的首板里，<strong>题材在连板天梯里一只都没有</strong>、且收盘
-     * <strong>站上 250 日均线</strong>的那批。
+     * 首板来源：当天涨停的首板里，收盘<strong>站上 250 日均线</strong>的那批
+     * （原来还叠着「题材在连板天梯里一只都没有」，2026-10-30 他去了这一条）。
      *
      * <p>判据不在引擎里算：它要逐只拉一年日 K，15:30 一趟就是几十次上游往返。算的地方是
      * {@code FirstBoardScreenService}，由选股任务在跑策略<strong>之前</strong>把当天判定落进
@@ -378,7 +378,7 @@ public class WaveRiderEngine {
                                                   Double temperature, Double tempScale,
                                                   Map<String, Integer> funnel, List<String> warnings) {
         List<FirstBoardScreen> screened = screenService.listPassed(tradeDate);
-        funnel.put("首板(题材空白+年线)", screened.size());
+        funnel.put("首板(站上年线)", screened.size());
         if (screened.isEmpty()) {
             warnings.add("NO_FIRST_BOARD_SCREEN");
             return new ArrayList<>();
@@ -422,7 +422,7 @@ public class WaveRiderEngine {
         for (int i = 0; i < rows.size(); i++) {
             CandidateStock c = rows.get(i);
             c.setHitPrinciplesJson("[\"" + CandidateStock.PRINCIPLE_FIRST_BOARD + "\"]");
-            c.setPositionType("题材空白首板");
+            c.setPositionType("年线首板");
             c.setConceptsJson(conceptsJson(conceptsByCode.get(c.getCode())));
         }
         funnel.put("首板上限", rows.size());

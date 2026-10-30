@@ -33,7 +33,7 @@ public class ShoubanService {
 
     private final MarketStockMapper marketStockMapper;
     private final IndustryClassifyService industryClassify;
-    /** 首板「站上年线 + 题材在天梯里没有」的判定留档，只读。 */
+    /** 首板「站上 250 日均线」的判定留档，只读。 */
     private final FirstBoardScreenService screenService;
 
     public ShoubanService(MarketStockMapper marketStockMapper,

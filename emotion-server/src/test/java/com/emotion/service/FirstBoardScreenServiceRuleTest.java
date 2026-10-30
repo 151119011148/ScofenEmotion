@@ -20,12 +20,13 @@ import com.emotion.entity.FirstBoardScreen;
 import com.emotion.entity.MarketStock;
 
 /**
- * 首板筛选的两条判据：站上年线 + 题材在当日连板天梯里没有。
+ * 首板筛选的判据：站上年线。题材只留档，不再决定取舍。
  *
  * <p>只钉 {@link FirstBoardScreenService#evaluate} 这个纯函数，不连库不联网——
  * 这里最容易写错的三件事都在判据本身：
- * 「判不了」绝不能记成通过（没概念的票、根数不够的年线）；
- * 便宜的题材闸必须先跑并短路掉昂贵的年线（否则一天几十次上游往返白打）；
+ * 「判不了」绝不能记成通过（根数不够的年线、没有当日收盘）；
+ * 概念为空或撞上当天天梯的票<b>照样</b>判年线（2026-10-30 他去了题材那条闸，
+ * 留档三列照写，但它们是数据不是门槛）；
  * 年线必须含当日收盘、且不足 250 根时不给数而不是按现有根数平均。
  */
 class FirstBoardScreenServiceRuleTest {
@@ -56,9 +57,9 @@ class FirstBoardScreenServiceRuleTest {
         return new HashSet<>(Arrays.asList(concepts));
     }
 
-    /** 题材空白 + 收盘 12 对 249 根 10.00 的年线（10.008）：过。 */
+    /** 收盘 12 对 249 根 10.00 的年线（10.008）：过。 */
     @Test
-    void blankThemeAboveAnnualLinePasses() {
+    void closeAboveAnnualLinePasses() {
         FirstBoardScreen r = FirstBoardScreenService.evaluate(
                 first("000001", "12.000"), Collections.singletonList("机器人概念"),
                 ladder("稀土"), flat(249, "10.000"));
@@ -84,41 +85,40 @@ class FirstBoardScreenServiceRuleTest {
         assertEquals(new BigDecimal("0.00"), r.getAbovePct());
     }
 
-    /** 题材在天梯里：淘汰，并且<b>不该</b>为它算年线（年线格留空就是没打的证据）。 */
+    /** 题材撞上了当天天梯里某只连板股：<b>只留档</b>，年线照算、照过。 */
     @Test
-    void themePresentInLadderIsCutBeforeAnnualLine() {
+    void themePresentInLadderIsRecordedButNotCut() {
         FirstBoardScreen r = FirstBoardScreenService.evaluate(
                 first("000003", "12.000"), Arrays.asList("机器人概念", "稀土"),
-                ladder("稀土", "固态电池"), null);
+                ladder("稀土", "固态电池"), flat(249, "10.000"));
 
-        assertFalse(r.getPassed());
-        assertEquals(FirstBoardScreen.REASON_THEME_IN_LADDER, r.getReason());
+        assertTrue(r.getPassed());
+        assertEquals(FirstBoardScreen.REASON_PASS, r.getReason());
         assertEquals(Integer.valueOf(1), r.getOverlapCount());
-        assertNull(r.getMa250());
+        assertEquals(new BigDecimal("10.008"), r.getMa250());
     }
 
-    /** 一只票挂多个概念时，任一概念被天梯沾上就淘汰。 */
+    /** 一只票挂多个概念时，重合只数照样如实记下来，但它不是门槛。 */
     @Test
-    void anyConceptHitCutsIt() {
+    void multipleConceptHitsOnlyCount() {
         FirstBoardScreen r = FirstBoardScreenService.evaluate(
                 first("000004", "12.000"), Arrays.asList("机器人概念", "固态电池", "消费电子"),
-                ladder("固态电池"), null);
+                ladder("固态电池", "消费电子"), flat(249, "10.000"));
 
-        assertEquals(FirstBoardScreen.REASON_THEME_IN_LADDER, r.getReason());
-        assertEquals(Integer.valueOf(1), r.getOverlapCount());
+        assertEquals(FirstBoardScreen.REASON_PASS, r.getReason());
+        assertEquals(Integer.valueOf(2), r.getOverlapCount());
     }
 
-    /** 索引里没有这只票的概念行：判不了，按未通过记，不能当成「题材空白」放它过。 */
+    /** 索引里没有这只票的概念行：题材一栏空着，年线该判还是判。 */
     @Test
-    void stockWithoutConceptRowsIsNotJudgedAsBlank() {
+    void stockWithoutConceptRowsStillGetsJudgedOnLine() {
         FirstBoardScreen r = FirstBoardScreenService.evaluate(
                 first("000005", "12.000"), Collections.emptyList(),
                 ladder("稀土"), flat(249, "10.000"));
 
-        assertFalse(r.getPassed());
-        assertEquals(FirstBoardScreen.REASON_NO_CONCEPT, r.getReason());
+        assertTrue(r.getPassed());
         assertEquals(Integer.valueOf(0), r.getConceptCount());
-        assertNull(r.getMa250());
+        assertEquals(new BigDecimal("10.008"), r.getMa250());
     }
 
     /** 上市不够一年（只有 200 根已发布收盘）：没有年线，也不拿 201 根凑一个假 250 日均线。 */

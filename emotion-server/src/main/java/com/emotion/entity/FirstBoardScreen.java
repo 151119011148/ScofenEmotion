@@ -10,11 +10,15 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
- * 首板「站上年线 + 题材在天梯里没有」的判定留档，一票一天一行。
+ * 首板「站上 250 日均线」的判定留档，一票一天一行。
  *
  * <p>判据与为什么必须落库见迁移 {@code V47__first_board_screen.sql}：年线每只票都要拉一年日 K，
  * 而日 K 缓存对最近三天不留痕、每天首版判定必然回源，所以计算放在 15:30 的选股链路里，
  * D6 与 D9 都只读这张表。
+ *
+ * <p>迁移原文里那条「且题材在天梯里空白」2026-10-30 已经不判了（他去的）：题材三列
+ * {@code concepts}/{@code concept_count}/{@code overlap_count} 退化成<b>只留档</b>，
+ * 历史行里 {@code THEME_IN_LADDER}／{@code NO_CONCEPT} 这两个去向码留着，重跑那天才会被新口径覆盖。
  *
  * <p>{@code passed=false} 的行同样存在——它们是「某某为什么不在名单里」的唯一答案。
  */
@@ -22,14 +26,10 @@ import java.time.LocalDateTime;
 @TableName("t_first_board_screen")
 public class FirstBoardScreen {
 
-    /** 两条都过：可进 D9 候选。 */
+    /** 过判据：可进 D9 候选。 */
     public static final String REASON_PASS = "PASS";
     /** 有年线，但收盘在年线之下（或正好持平）。 */
     public static final String REASON_BELOW_MA250 = "BELOW_MA250";
-    /** 题材在天梯里出现过——这个题材当天有 2 板及以上的票。 */
-    public static final String REASON_THEME_IN_LADDER = "THEME_IN_LADDER";
-    /** 通达信题材索引里没有这只票的概念行：判不了，按未通过记。 */
-    public static final String REASON_NO_CONCEPT = "NO_CONCEPT";
     /** 可取到的收盘根数不足 250（多为上市不足一年）：没有年线，判不了。 */
     public static final String REASON_NO_ANNUAL_LINE = "NO_ANNUAL_LINE";
     /** 池内当日收盘价为空：年线凑不满 250 根，判不了。 */

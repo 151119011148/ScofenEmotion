@@ -12,7 +12,7 @@ import lombok.Data;
  * Summary 只含 T 日指标（数量/封板率/炸板率/一字数/均封单/题材聚集）。
  * 1进2晋级/首板溢价/1进2大面是 T-1→T 兑现口径，已迁至连板生态低位层（/tianti 2 板层）。
  *
- * <p>另带一份「站上年线 + 题材在天梯里没有」的首板筛选结果（{@code screen*} 与各行的
+ * <p>另带一份「站上年线」的首板筛选结果（{@code screen*} 与各行的
  * {@code screen*} 字段）：判据与计算在 {@code FirstBoardScreenService}，15:30 落库，
  * <b>本页只读留档</b>——首板生态整页原本一处网络都不打，不能因为加了一节年线就变成等一串上游往返。
  */
@@ -89,9 +89,9 @@ public class ShoubanVO {
          * 字段全空不代表它不合格。
          */
         private Boolean screened;
-        /** 两条判据都过：收盘站上 250 日均线，且题材在当日连板天梯里一只都没有。 */
+        /** 过判据：收盘站上 250 日均线。题材只留档，不再决定这一格。 */
         private Boolean screenPassed;
-        /** 判定去向：PASS / BELOW_MA250 / THEME_IN_LADDER / NO_ANNUAL_LINE / NO_CONCEPT / NO_CLOSE。 */
+        /** 判定去向：PASS / BELOW_MA250 / NO_ANNUAL_LINE / NO_CLOSE（旧行里还可能有 THEME_IN_LADDER / NO_CONCEPT）。 */
         private String screenReason;
         /** 判定用的当日收盘价（取涨停池那一份，与年线同源，便于核对「收盘 vs 年线」）。 */
         private BigDecimal closePrice;

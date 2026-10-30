@@ -95,8 +95,8 @@ public class WaveRiderDailyScanTask implements ManagedTask {
         int candidates = 0;
         StringBuilder detail = new StringBuilder();
 
-        // 首板筛选（题材空白 + 站上年线）算在跑策略<b>之前</b>、一天一次：
-        // 每只都要拉一年日 K，让每个策略各拉一遍同一天是纯浪费；而 D9 引擎与 D6 页面都只读它的留档。
+        // 首板筛选（站上年线）算在跑策略<b>之前</b>、一天一次：
+        // 每只首板都要拉一年日 K，让每个策略各拉一遍同一天是纯浪费；而 D9 引擎与 D6 页面都只读它的留档。
         // 失败只记日志不往外抛——少一天年线留档只是 D6 空一节、D9 少一路来源，
         // 把选股整趟带崩是 D9 空一节，两者代价不对等。
         try {

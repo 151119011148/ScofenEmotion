@@ -133,8 +133,8 @@
       <p v-else class="signal-empty">两维都出分后计算背离度……</p>
     </section>
 
-    <!-- 年线独苗：T 日首板 ∩ 站上年线 ∩ 自己的概念一个都没出现在当天连板天梯里。
-         判据原文（250 日、概念口径、两条的交并）只给超管；名单与读数是结果，谁都能看。 -->
+    <!-- 年线独苗：T 日首板 ∩ 收盘站上 250 日均线。题材只留档展示，不再是门槛。
+         判据原文（250 日、含当日）只给超管；名单与读数是结果，谁都能看。 -->
     <section class="block list-block">
       <div class="block-head list-head" @click="screenOpen = !screenOpen">
         <h3>年线独苗 <span class="fold-tag ok-tag">{{ screenOpen ? '收起 ▲' : '展开 ▼' }}</span></h3>
@@ -148,7 +148,7 @@
         </div>
         <div v-else-if="!screenedPassed.length" class="list-empty">
           {{ $canRule
-            ? `已判 ${nz(vo.screenedCount)} 只首板，没有一只同时站上年线且题材在天梯里空白`
+            ? `已判 ${nz(vo.screenedCount)} 只首板，没有一只收盘价站上 250 日均线`
             : `已判 ${nz(vo.screenedCount)} 只首板，没有符合条件的` }}
         </div>
         <div v-else class="chips">
@@ -166,7 +166,7 @@
           </div>
         </div>
         <p class="screen-foot" v-if="$canRule && screenReady && vo.ladderConceptCount != null">
-          当天 {{ nz(vo.ladderConceptCount) }} 个题材由连板股占着，首板的题材撞上任何一个就出局
+          题材只是背景读数：当天 {{ nz(vo.ladderConceptCount) }} 个题材由连板股占着，不参与取舍
         </p>
       </div>
     </section>
