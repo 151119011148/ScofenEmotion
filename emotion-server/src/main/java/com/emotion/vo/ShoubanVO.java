@@ -89,10 +89,15 @@ public class ShoubanVO {
          * 字段全空不代表它不合格。
          */
         private Boolean screened;
-        /** 过判据：收盘站上 250 日均线。题材只留档，不再决定这一格。 */
+        /** 过判据：收盘站上 250 日均线。题材不决定这一格，只决定 {@link #screenTier} 的先后。 */
         private Boolean screenPassed;
         /** 判定去向：PASS / BELOW_MA250 / NO_ANNUAL_LINE / NO_CLOSE（旧行里还可能有 THEME_IN_LADDER / NO_CONCEPT）。 */
         private String screenReason;
+        /**
+         * 题材档位：1 天梯里没有该题材／2 与当日最高板同题材／3 其余。
+         * 只排先后、不管取舍（取舍看年线）；{@code null}＝概念索引里没这只票 或 V48 之前的老留档行。
+         */
+        private Integer screenTier;
         /** 判定用的当日收盘价（取涨停池那一份，与年线同源，便于核对「收盘 vs 年线」）。 */
         private BigDecimal closePrice;
         /** 250 日均线（前复权，含当日收盘）。 */

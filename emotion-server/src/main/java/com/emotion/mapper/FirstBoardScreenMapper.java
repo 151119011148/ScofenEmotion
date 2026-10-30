@@ -23,10 +23,10 @@ public interface FirstBoardScreenMapper extends BaseMapper<FirstBoardScreen> {
     /** 整日写入：一票一行，多行 VALUES 一次写一批（一只票一次判定最多几十行，不必再分片）。 */
     @Insert("<script>"
             + "INSERT INTO t_first_board_screen (trade_date, code, name, industry, concepts, concept_count, "
-            + "  ladder_concepts, overlap_count, close_price, ma250, above_pct, bars_used, passed, reason) VALUES "
+            + "  ladder_concepts, overlap_count, theme_tier, close_price, ma250, above_pct, bars_used, passed, reason) VALUES "
             + "<foreach collection='rows' item='r' separator=','>"
             + "(#{r.tradeDate},#{r.code},#{r.name},#{r.industry},#{r.concepts},#{r.conceptCount},"
-            + " #{r.ladderConcepts},#{r.overlapCount},#{r.closePrice},#{r.ma250},#{r.abovePct},#{r.barsUsed},"
+            + " #{r.ladderConcepts},#{r.overlapCount},#{r.themeTier},#{r.closePrice},#{r.ma250},#{r.abovePct},#{r.barsUsed},"
             + " #{r.passed},#{r.reason})"
             + "</foreach></script>")
     int insertBatch(@Param("rows") List<FirstBoardScreen> rows);
@@ -35,7 +35,15 @@ public interface FirstBoardScreenMapper extends BaseMapper<FirstBoardScreen> {
     @Select("SELECT * FROM t_first_board_screen WHERE trade_date = #{date} ORDER BY passed DESC, code")
     List<FirstBoardScreen> listByDate(@Param("date") LocalDate date);
 
-    /** 当日通过两条判据的首板——D9 候选池的唯一取数口径。 */
-    @Select("SELECT * FROM t_first_board_screen WHERE trade_date = #{date} AND passed = 1 ORDER BY above_pct DESC, code")
+    /**
+     * 当日站上 250 日均线的首板——D9 候选池的唯一取数口径。
+     *
+     * <p>顺序就是他要的那条：<strong>先题材档位、再离年线多远</strong>，
+     * {@code theme_tier} 为 NULL（概念索引里没这只票）的垫底——答不上题材的不能占前排。
+     * 引擎侧还会按封单强度在档内重排（{@code WaveRiderEngine#sortByThemeTier}），
+     * 这里排好是为了翻表的人一眼看到优先级名单，两处口径不冲突。
+     */
+    @Select("SELECT * FROM t_first_board_screen WHERE trade_date = #{date} AND passed = 1 "
+            + "ORDER BY theme_tier IS NULL, theme_tier, above_pct DESC, code")
     List<FirstBoardScreen> listPassedByDate(@Param("date") LocalDate date);
 }

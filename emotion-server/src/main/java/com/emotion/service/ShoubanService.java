@@ -125,6 +125,7 @@ public class ShoubanService {
             row.setScreened(true);
             row.setScreenPassed(r.getPassed());
             row.setScreenReason(r.getReason());
+            row.setScreenTier(r.getThemeTier());
             row.setClosePrice(r.getClosePrice());
             row.setMa250(r.getMa250());
             row.setAboveMaPct(r.getAbovePct());

@@ -34,8 +34,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 首板筛选器：当天涨停的首板里，哪些<b>站上 250 日均线</b>。
  *
  * <p>判据只剩这一条。它原来还叠着「自己的通达信概念在当日连板天梯里一个都没有」，
- * 2026-10-30 他去了这一条：题材现在<b>只留档</b>（{@code concepts}／{@code overlap_count}／
- * {@code ladder_concepts} 三列照写，界面照读），不再决定过与不过。
+ * 2026-10-30 他去了这一条：题材现在<b>不淘汰</b>，改成给同一批通过者<b>排先后</b>——
+ * 档① 整个天梯里没有它的任何一个题材、档② 题材撞上了天梯且与当日<strong>最高板</strong>同一口、
+ * 档③ 其余（档内比封单强度）。档位随判定一起落 {@code theme_tier}，见迁移 {@code V48}：
+ * D9 的首板名额帽（默认 3）是在档位之后才截断的，所以<strong>这一档决定哪 3 只进池</strong>。
+ * 题材三列（{@code concepts}／{@code overlap_count}／{@code ladder_concepts}）照写，界面照读。
  *
  * <p>题材口径仍按他定的走通达信<b>概念板块</b>（{@code t_stock_concept}，V33 那份种子），
  * 不是引擎分组用的二级行业：一只票常挂 1~11 个概念。
@@ -99,7 +102,7 @@ public class FirstBoardScreenService {
         }
 
         List<MarketStock> firsts = new ArrayList<>();
-        List<String> ladderCodes = new ArrayList<>();
+        List<MarketStock> ladder = new ArrayList<>();
         for (MarketStock m : zt) {
             // 名义天梯那批行只有名称和板高，收盘与涨幅都是 NULL：判不出年线（没有当日收盘），
             // 报不出天梯题材（它本来就该被当成缺数而不是「这个题材没人顶板」）。放它进判定，
@@ -111,10 +114,10 @@ public class FirstBoardScreenService {
             if (n == 1) {
                 firsts.add(m);
             } else {
-                ladderCodes.add(m.getCode());
+                ladder.add(m);
             }
         }
-        if (firsts.isEmpty() && ladderCodes.isEmpty()) {
+        if (firsts.isEmpty() && ladder.isEmpty()) {
             log.info("{} 涨停池只有名义天梯行，首板筛选不写（保留旧行）", date);
             return new ArrayList<>();
         }
@@ -126,8 +129,12 @@ public class FirstBoardScreenService {
 
         // 一次 IN 查询拿全「首板 + 天梯」的概念行，天梯侧与首板侧共用这一份
         List<String> codes = new ArrayList<>();
+        List<String> ladderCodes = new ArrayList<>();
         for (MarketStock m : firsts) {
             codes.add(m.getCode());
+        }
+        for (MarketStock m : ladder) {
+            ladderCodes.add(m.getCode());
         }
         codes.addAll(ladderCodes);
         Map<String, List<String>> conceptsByCode = loadConcepts(codes);
@@ -135,6 +142,9 @@ public class FirstBoardScreenService {
         for (String code : ladderCodes) {
             ladderConcepts.addAll(conceptsByCode.getOrDefault(code, Collections.emptyList()));
         }
+        // 当日最高板那一口的题材：档位②的对照面。天梯为空时它必然是空集，
+        // 那种日子「与最高板同题材」这句话没有对象，谁也不该拿档②。
+        Set<String> topBoardConcepts = topBoardConcepts(ladder, conceptsByCode);
 
         List<FirstBoardScreen> rows = new ArrayList<>();
         for (MarketStock m : firsts) {
@@ -147,14 +157,15 @@ public class FirstBoardScreenService {
                         date, m.getCode(), series.closeOnDay, m.getClosePrice());
                 prior = null;
             }
-            rows.add(evaluate(m, own, ladderConcepts, prior));
+            rows.add(evaluate(m, own, ladderConcepts, topBoardConcepts, prior));
         }
         rows.sort(Comparator.comparing(FirstBoardScreen::getPassed).reversed()
+                .thenComparing(r -> r.getThemeTier() == null ? Integer.MAX_VALUE : r.getThemeTier())
                 .thenComparing(FirstBoardScreen::getCode));
 
         replace(date, rows);
-        log.info("{} 首板筛选：{} 只首板，天梯覆盖 {} 个题材，通过 {} 只",
-                date, rows.size(), ladderConcepts.size(), countPassed(rows));
+        log.info("{} 首板筛选：{} 只首板，天梯覆盖 {} 个题材（最高板那口 {} 个），通过 {} 只",
+                date, rows.size(), ladderConcepts.size(), topBoardConcepts.size(), countPassed(rows));
         return rows;
     }
 
@@ -243,17 +254,70 @@ public class FirstBoardScreenService {
     }
 
     /**
+     * 当日最高板（天梯里 {@code consecutive} 最大的那批，并列全算）覆盖的题材并集。
+     *
+     * <p>只在<strong>天梯</strong>（2 板及以上）里找最高板：当天没有 2 板及以上时这里返回空集，
+     * 于是没有一只首板能拿档②——「与最高板同题材」在那个日子里压根没有对象，
+     * 拿首板自己当最高板来对照是本档的口径之外。
+     */
+    static Set<String> topBoardConcepts(List<MarketStock> ladder, Map<String, List<String>> conceptsByCode) {
+        int top = 0;
+        for (MarketStock m : ladder) {
+            top = Math.max(top, m.getConsecutive() == null ? 0 : m.getConsecutive());
+        }
+        Set<String> out = new HashSet<>();
+        if (top <= 0) {
+            return out;
+        }
+        for (MarketStock m : ladder) {
+            int n = m.getConsecutive() == null ? 0 : m.getConsecutive();
+            if (n == top) {
+                out.addAll(conceptsByCode.getOrDefault(m.getCode(), Collections.emptyList()));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 题材档位。它<strong>不决定过与不过</strong>（那是年线一条的事），只决定同一批通过者里的先后：
+     * 档① 天梯里完全没有它 → 最前；档② 撞上了天梯且与最高板同一口 → 其次；档③ 其余 → 之间比封单强度。
+     *
+     * <p>概念索引里没这只票（{@code own} 为空）时返回 {@code null}：答不上来不写成「空白」，
+     * 否则一只票会因为 V33 那份种子没覆盖它而白得一个最前位。
+     */
+    static Integer themeTier(List<String> own, Set<String> ladderConcepts, Set<String> topBoardConcepts) {
+        if (own.isEmpty()) {
+            return null;
+        }
+        boolean hitsLadder = false;
+        boolean hitsTopBoard = false;
+        for (String c : own) {
+            if (ladderConcepts.contains(c)) {
+                hitsLadder = true;
+            }
+            if (topBoardConcepts.contains(c)) {
+                hitsTopBoard = true;
+            }
+        }
+        if (!hitsLadder) {
+            return FirstBoardScreen.TIER_THEME_BLANK;
+        }
+        return hitsTopBoard ? FirstBoardScreen.TIER_TOP_BOARD_THEME : FirstBoardScreen.TIER_OTHER_THEME;
+    }
+
+    /**
      * 一只首板的判定，<b>纯函数</b>：只吃已经取好的数据，不碰库也不碰网络，单测直接喂样本。
      *
-     * <p>题材只留档不参与取舍：{@code own} 空（索引里没这只票）与 {@code hit>0}（撞上当天天梯）
-     * 都照常往下判年线。
+     * <p>取舍只看年线：{@code own} 空（索引里没这只票）与撞上当天天梯都照常往下判，
+     * 前者档位留 {@code null}、后者按档②／③ 记下来——题材在这版里只排先后，不做淘汰。
      *
-     * @param own            该股所属通达信题材简称（可为空＝索引里没有）
-     * @param ladderConcepts 当日天梯（2 板及以上）覆盖的题材并集
-     * @param priorCloses    严格早于当天的收盘价，<b>按日期升序</b>；复权底对不上时传 {@code null}
+     * @param own               该股所属通达信题材简称（可为空＝索引里没有）
+     * @param ladderConcepts    当日天梯（2 板及以上）覆盖的题材并集
+     * @param topBoardConcepts  当日<strong>最高板</strong>那批覆盖的题材并集（天梯为空时是空集）
+     * @param priorCloses       严格早于当天的收盘价，<b>按日期升序</b>；复权底对不上时传 {@code null}
      */
     static FirstBoardScreen evaluate(MarketStock m, List<String> own, Set<String> ladderConcepts,
-                                     List<BigDecimal> priorCloses) {
+                                     Set<String> topBoardConcepts, List<BigDecimal> priorCloses) {
         FirstBoardScreen r = new FirstBoardScreen();
         r.setTradeDate(m.getTradeDate());
         r.setCode(m.getCode());
@@ -265,6 +329,7 @@ public class FirstBoardScreenService {
         r.setClosePrice(m.getClosePrice());
         r.setPassed(false);
         r.setOverlapCount(overlap(own, ladderConcepts));
+        r.setThemeTier(themeTier(own, ladderConcepts, topBoardConcepts));
 
         if (m.getClosePrice() == null) {
             r.setReason(FirstBoardScreen.REASON_NO_CLOSE);

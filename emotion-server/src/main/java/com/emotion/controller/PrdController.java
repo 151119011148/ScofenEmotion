@@ -111,7 +111,7 @@ public class PrdController {
     }
 
     /**
-     * 首板「年线独苗」筛选回补：把 {@code [from,to]} 里<b>有涨停明细</b>的日子逐日判一遍，
+     * 首板「高低切年线种子」筛选回补：把 {@code [from,to]} 里<b>有涨停明细</b>的日子逐日判一遍，
      * 整日替换写进 {@code t_first_board_screen}（D6 那张卡片的留档）。
      *
      * <p><strong>只写这一张表。</strong>不动候选池、不动行情：历史日要折进 D9 选股名单，

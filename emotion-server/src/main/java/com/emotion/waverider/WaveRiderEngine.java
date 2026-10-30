@@ -368,9 +368,12 @@ public class WaveRiderEngine {
      * <p>当天没算过（表里零行）记一条 {@code NO_FIRST_BOARD_SCREEN} 告警，身位那批照常产出：
      * 首板是一路加法，不是前面那道闸。
      *
-     * <p><strong>追加而不是混排</strong>：身位清单的名额（{@code max_select_rate}）、排序与仓位分母
+     * <p>追加而不是混排：身位清单的名额（{@code max_select_rate}）、排序与仓位分母
      * 都按它们自己的口径走完，首板接在尾巴上、用自己的 {@code first_board_limit} 计名额。
      * 两边共用一个帽只会互相顶名额，而那是两个不同的问题。
+     *
+     * <p><strong>名额帽截的是尾部，所以进池的是谁由排序决定</strong>：几十只站上年的首板只放得下 3 只，
+     * 这一路的先后按他 2026-10-30 定的三档走（{@link #sortByThemeTier}），档内才是封单强度。
      */
     private List<CandidateStock> firstBoardSource(Long strategyId, LocalDate tradeDate, Long runId,
                                                   WaveRiderConfig cfg, List<MarketStock> pool,
@@ -384,8 +387,10 @@ public class WaveRiderEngine {
             return new ArrayList<>();
         }
         Map<String, String> conceptsByCode = new HashMap<>();
+        Map<String, Integer> tierByCode = new HashMap<>();
         for (FirstBoardScreen s : screened) {
             conceptsByCode.put(s.getCode(), s.getConcepts());
+            tierByCode.put(s.getCode(), s.getThemeTier());
         }
         List<MarketStock> step = new ArrayList<>();
         for (MarketStock m : pool) {
@@ -414,6 +419,8 @@ public class WaveRiderEngine {
 
         List<CandidateStock> rows = build(strategyId, tradeDate, runId, cfg, step,
                 temperature, tempScale, dayMaxBoard, denom);
+        // 先按题材档位重排，再让名额帽截断——截的是尾部，所以这一步决定的是「哪 3 只进池」。
+        sortByThemeTier(rows, tierByCode);
         if (rows.size() > cfg.getFirstBoardLimit()) {
             rows = new ArrayList<>(rows.subList(0, cfg.getFirstBoardLimit()));
             warnings.add("FIRST_BOARD_TRUNCATED");
@@ -427,6 +434,26 @@ public class WaveRiderEngine {
         }
         funnel.put("首板上限", rows.size());
         return rows;
+    }
+
+    /**
+     * 首板来源的先后：<strong>先题材档位，档内沿用 {@link #build} 已排好的那一路</strong>
+     * （默认封单强度降序，跟着 {@code sort_by} 走）。
+     *
+     * <p>用的是稳定排序，所以这里只把档次的先后叠在封单强度之上，同档内部的相对次序一字不动——
+     * 「剩下的按封单强度排序」这句话就由这个稳定性保证。
+     *
+     * <p>没有档位的两种都垫底：V48 之前判的历史留档（列还没值），
+     * 以及概念索引里压根没这只票、题材答不上来的。前者是数据没跟上，后者是判不了，
+     * 都不该被当成「题材空白」抢前排。
+     */
+    static void sortByThemeTier(List<CandidateStock> rows, Map<String, Integer> tierByCode) {
+        rows.sort(Comparator.comparingInt((CandidateStock c) -> tierRank(tierByCode.get(c.getCode()))));
+    }
+
+    /** 档位的排序键：{@code null}（判不了／没判过）＝最后一档。 */
+    static int tierRank(Integer tier) {
+        return tier == null ? Integer.MAX_VALUE : tier;
     }
 
     /** 逗号分隔的题材转 JSON 数组；简称里本不该有引号与反斜杠，真出现了按字面转义，别拼出坏 JSON。 */
