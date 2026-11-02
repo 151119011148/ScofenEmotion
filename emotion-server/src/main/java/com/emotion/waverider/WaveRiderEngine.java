@@ -257,8 +257,8 @@ public class WaveRiderEngine {
         }
         funnel.put("连板≥" + cfg.getMinBoardCount(), step.size());
 
-        // ---- ST / 次新（两个来源共用的两道闸，见 {@link #filterStAndNew}）
-        step = filterStAndNew(step, cfg, tradeDate, funnel);
+        // ---- ST / 次新 / 股价上限（两个来源共用的三道闸，见 {@link #applyCommonGates}）
+        step = applyCommonGates(step, cfg, tradeDate, funnel);
 
         // ---- 封单锁死：只标记，不剔除。
         // 226 个样本按 封单额÷成交额 分五档，以 T 日涨停价为买点（本策略的真实买点）时，
@@ -323,15 +323,16 @@ public class WaveRiderEngine {
     }
 
     /**
-     * 与来源无关的两道闸：ST、次新。身位与首板两条来源共用——
+     * 与来源无关的三道闸：ST、次新、股价上限。身位与首板两条来源共用——
      * 它们问的是「这只票能不能碰」，不是「它属于哪一路候选」。
      *
      * <p>次新口径原样保留：{@code t_stock.listed_at} 为 NULL 时<strong>不剔</strong>，拿不到数据不算不达标。
+     * 股价那道闸同一条取向：收盘价拿不到（名义天梯行）也不剔。
      *
-     * @param funnel 非 {@code null} 时把两道闸各自的剩余数记进漏斗（身位那批用的历史键名不变）
+     * @param funnel 非 {@code null} 时把三道闸各自的剩余数记进漏斗（身位那批用的历史键名不变）
      */
-    private List<MarketStock> filterStAndNew(List<MarketStock> step, WaveRiderConfig cfg,
-                                             LocalDate tradeDate, Map<String, Integer> funnel) {
+    private List<MarketStock> applyCommonGates(List<MarketStock> step, WaveRiderConfig cfg,
+                                               LocalDate tradeDate, Map<String, Integer> funnel) {
         List<MarketStock> out = step;
         if (cfg.isFilterSt()) {
             out = keep(out, m -> m.getName() != null && !isSt(m.getName()));
@@ -354,7 +355,27 @@ public class WaveRiderEngine {
                 funnel.put("剔除次新", out.size());
             }
         }
+        final double maxPrice = cfg.getFilterMaxPrice();
+        if (maxPrice > 0) {
+            out = keep(out, m -> priceWithinLimit(m, maxPrice));
+            if (funnel != null) {
+                funnel.put("剔除高价", out.size());
+            }
+        }
         return out;
+    }
+
+    /**
+     * 股价上限那道闸的判定：判的是<strong>涨停池当日收盘价</strong>，小于等于上限才留。
+     *
+     * <p>两个不剔的边界都是有意为之：上限 {@code <=0} 表示这道闸关掉；
+     * 收盘价为 {@code null}（名义天梯行只有名称与板高）是「取不到」，不是「超过 25」。
+     */
+    static boolean priceWithinLimit(MarketStock m, double maxPrice) {
+        if (maxPrice <= 0) {
+            return true;
+        }
+        return m.getClosePrice() == null || m.getClosePrice().doubleValue() <= maxPrice;
     }
 
     /**
@@ -398,7 +419,7 @@ public class WaveRiderEngine {
                 step.add(m);
             }
         }
-        step = filterStAndNew(step, cfg, tradeDate, null);
+        step = applyCommonGates(step, cfg, tradeDate, null);
         funnel.put("首板剔ST/次新", step.size());
         if (step.isEmpty()) {
             return new ArrayList<>();
@@ -873,6 +894,7 @@ public class WaveRiderEngine {
         d.put("industry", m.getIndustry());
         d.put("filter_st", cfg.isFilterSt());
         d.put("filter_min_amount_yi", cfg.getFilterMinAmount());
+        d.put("close_price", m.getClosePrice());
         d.put("entry_gap_max", cfg.getEntryGapMax());
         d.put("position_mode", cfg.getPositionMode());
         d.put("first_board_float_mv_yi", firstBoardFloatMv == null ? null : yi(firstBoardFloatMv));

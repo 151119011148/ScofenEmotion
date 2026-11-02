@@ -177,6 +177,20 @@ public class WaveRiderConfig {
     private int filterNewStockDays = 30;
 
     /**
+     * 股价上限（<strong>元，含等于</strong>）：他 2026-11-02 定的「选股股价 ≤ 25」这条硬门槛。
+     *
+     * <p>价取<strong>涨停池当日收盘价</strong>（{@code t_market_stock.close_price}）——那是选股那一刻
+     * 唯一拿得到、且历史可复现的一份，与年线判定同源。不用次日开盘价（15:30 还没有它，
+     * 会变成事后判据），也不用最新现价（重跑历史日会拿今天的价去判那天）。
+     *
+     * <p>{@code close_price} 为 NULL 时<strong>不剔</strong>：名义天梯那批行只有名称与板高，
+     * 拿不到价不等于它超过 25——与次新那道闸同一个「取不到不算不达标」的取向。
+     * {@code <=0} 就是关掉这道闸。
+     */
+    @JsonProperty("filter_max_price")
+    private double filterMaxPrice = 25.0;
+
+    /**
      * 成交额下限（<strong>亿元</strong>，与 PRD 附录单位一致，落库前会换算成元）。
      *
      * <p>默认 1.0 而不是 0.5：后者当初的依据「成交额 IC −0.285」在实盘口径下归零到 +0.020。
@@ -352,6 +366,10 @@ public class WaveRiderConfig {
         }
         if (filterMinAmount < 0) {
             errs.add("filter_min_amount 不能为负，实得：" + filterMinAmount);
+        }
+        // 上限 1000 是防手滑：填成 0.25 会把整池子筛空，填成 10 万等于没填
+        if (filterMaxPrice < 0 || filterMaxPrice > 1000) {
+            errs.add("filter_max_price 应在 0~1000（0＝关掉这道闸），实得：" + filterMaxPrice);
         }
         if (sealLockRatio < 0 || sealLockRatio > 10) {
             errs.add("seal_lock_ratio 应在 0~10，实得：" + sealLockRatio);
