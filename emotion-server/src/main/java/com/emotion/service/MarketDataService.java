@@ -96,6 +96,7 @@ public class MarketDataService {
     private final IndexCloseStore indexCloseStore;
     private final MarketStockMapper marketStockMapper;
     private final ExecutorService executor;
+    private final TradingCalendar calendar;
     private final long budgetMs;
     private final long intradayTtlMs;
     private final int maxCacheEntries;
@@ -112,6 +113,7 @@ public class MarketDataService {
                              IndexCloseStore indexCloseStore,
                              MarketStockMapper marketStockMapper,
                              @Qualifier("marketExecutor") ExecutorService executor,
+                             TradingCalendar calendar,
                              @Value("${market.budget-ms:12000}") long budgetMs,
                              @Value("${market.intraday-ttl-ms:60000}") long intradayTtlMs,
                              @Value("${market.cache-max-entries:256}") int maxCacheEntries) {
@@ -124,6 +126,7 @@ public class MarketDataService {
         this.indexCloseStore = indexCloseStore;
         this.marketStockMapper = marketStockMapper;
         this.executor = executor;
+        this.calendar = calendar;
         this.budgetMs = budgetMs;
         this.intradayTtlMs = intradayTtlMs;
         this.maxCacheEntries = Math.max(1, maxCacheEntries);
@@ -131,8 +134,8 @@ public class MarketDataService {
 
     public MarketSnapshotVO snapshot(LocalDate requestedDate, boolean refresh) {
         LocalDate date = requestedDate != null ? requestedDate : LocalDate.now(CN);
-        if (isWeekend(date)) {
-            throw new MarketDataException(date + " 是周末，非交易日");
+        if (!calendar.isTradingDay(date)) {
+            throw new MarketDataException(date + " 是休市日");
         }
         if (date.isAfter(LocalDate.now(CN))) {
             throw new MarketDataException("不能拉取未来日期：" + date);

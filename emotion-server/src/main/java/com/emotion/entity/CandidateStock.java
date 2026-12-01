@@ -80,6 +80,7 @@ public class CandidateStock {
     private BigDecimal positionTemperature;
     private String positionScoreVersion;
     private LocalDateTime positionEvaluatedAt;
+    private LocalDateTime positionScoreAt;
     private String riskFlag;
     /** 过滤器逐条判定明细，界面「点开追溯」看到的就是它。 */
     private String filterDetailJson;

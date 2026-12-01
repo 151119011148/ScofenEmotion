@@ -12,6 +12,7 @@ import com.emotion.vo.ScoreDetailVO;
 import com.emotion.util.ScoringTree;
 import com.emotion.util.TemperatureCalculator;
 import org.slf4j.Logger;
+import org.springframework.transaction.annotation.Transactional;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
@@ -52,7 +53,7 @@ public class DailyRecordService {
         this.marketDailyStore = marketDailyStore;
     }
 
-    @org.springframework.transaction.annotation.Transactional
+    @Transactional
     public DailyRecord createOrUpdate(DailyRecordRequest req, Set<String> present) {
         LocalDate date = req.getTradeDate() != null ? req.getTradeDate() : today();
 
@@ -79,6 +80,7 @@ public class DailyRecordService {
      * 「键没写 = 不动」因此天然成立。派生列一律 ALWAYS 策略，
      * 拿一个只带 id 的半行去 update 会把九个分一并洗成 NULL。
      */
+    @Transactional
     public DailyRecord importManual(LocalDate date, Consumer<DailyRecord> mutator) {
         DailyRecord existing = rawByDate(date);
         DailyRecord record = existing != null ? existing : blank(date);
@@ -104,11 +106,13 @@ public class DailyRecordService {
     }
 
     private void save(LocalDate date, DailyRecord record, DailyRecord existing) {
-        if (existing != null) {
-            dailyRecordMapper.updateById(record);
-        } else {
+        if (existing == null) {
+            record.setTradeDate(date);
             dailyRecordMapper.insert(record);
+        } else {
+            dailyRecordMapper.updateById(record);
         }
+        dailyRecordMapper.archiveScore(record);
     }
 
     private DailyRecord blank(LocalDate date) {
@@ -126,13 +130,14 @@ public class DailyRecordService {
      *
      * <p>那天没有记录就返回 null：重算不是录入，凭空造一行会把"这天没复盘"显示成"这天什么都没发生"。
      */
+    @Transactional
     public DailyRecord recalc(LocalDate date) {
         DailyRecord record = rawByDate(date);
         if (record == null) {
             return null;
         }
         scoreAndPlace(date, record);
-        dailyRecordMapper.updateById(record);
+        save(date, record, record);
         return record;
     }
 
@@ -151,6 +156,7 @@ public class DailyRecordService {
      *
      * @return true = 新建了一行；false = 本来就有（只重算）
      */
+    @Transactional
     public boolean ensureObjectiveRecord(LocalDate date) {
         DailyRecord existing = rawByDate(date);
         DailyRecord record = existing != null ? existing : blank(date);
@@ -162,13 +168,14 @@ public class DailyRecordService {
     }
 
     /** 按日期升序逐日重算：prevTemperature 读的是上一条，倒着跑会让前一天的温差取自一个还没更新的数。 */
+    @Transactional
     public int recalcAll() {
         List<DailyRecord> all = dailyRecordMapper.selectList(
                 new LambdaQueryWrapper<DailyRecord>()
                         .orderByAsc(DailyRecord::getTradeDate));
         for (DailyRecord record : all) {
             scoreAndPlace(record.getTradeDate(), record);
-            dailyRecordMapper.updateById(record);
+            save(record.getTradeDate(), record, record);
         }
         return all.size();
     }
@@ -277,14 +284,15 @@ public class DailyRecordService {
      * 不写库；改一 sub 权重或一 ladder 阈值后刷新即可反映（真数据驱动）。
      */
     public ScoreDetailVO scoreDetail(LocalDate date) {
-        DailyRecord record = rawByDate(date);
-        if (record != null && record.getScoreDetailJson() != null) {
+        String stored = dailyRecordMapper.currentScoreDetail(date);
+        if (stored != null) {
             try {
-                return SCORE_JSON.readValue(record.getScoreDetailJson(), ScoreDetailVO.class);
+                return SCORE_JSON.readValue(stored, ScoreDetailVO.class);
             } catch (java.io.IOException e) {
                 log.warn("{} 评分留档无法读取", date, e);
             }
         }
+        DailyRecord record = rawByDate(date);
         DailyRecord base = record != null ? record : blank(date);
         fillMarketDefaults(base, date);
         ScoreInputs in = scoreContext.forDate(date, base);
@@ -292,6 +300,20 @@ public class DailyRecordService {
         ScoreDetailVO detail = detailOf(date, in, tree, BoardScoreCalculator.evaluate(tree, in.getMetrics()));
         detail.setPreview(true);
         return detail;
+    }
+
+    public List<com.emotion.vo.ScoreHistoryItem> scoreHistory(LocalDate date) {
+        return dailyRecordMapper.scoreHistory(date);
+    }
+
+    public ScoreDetailVO archivedScore(Long id) {
+        String json = dailyRecordMapper.archivedScore(id);
+        if (json == null) return null;
+        try {
+            return SCORE_JSON.readValue(json, ScoreDetailVO.class);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("评分历史无法读取", e);
+        }
     }
 
     private static ScoreDetailVO detailOf(LocalDate date, ScoreInputs in, ScoringTree tree,

@@ -28,7 +28,7 @@ mysql() {
 }
 
 smoke_business() {
-  local base=http://127.0.0.1:18080/api token='' result revision strategy run before
+  local base=http://127.0.0.1:18080/api token='' result revision strategy run score
   for _ in $(seq 1 12); do
     token="$(curl -fsS -m 5 -H 'Content-Type: application/json' \
       -d '{"username":"smoke_admin","password":"integration-password-2026"}' "$base/auth/login" | jq -r '.data.token // empty')"
@@ -61,6 +61,13 @@ SQL
   jq -e '.code == 200' <<< "$result" >/dev/null
   request "$base/records/positions/editor?date=2025-03-05" | jq -e '.data.rows[0].status == "今日清仓"' >/dev/null
 
+  request "$base/review/save" -d '{"tradeDate":"2025-03-04","stage":"退潮","stageOverridden":1}' |
+    jq -e '.code == 200 and .data.stage == "退潮" and (.data.scoreModelVersion | length) == 64' >/dev/null
+  request "$base/records/score-detail?date=2025-03-04" |
+    jq -e '.data.preview == false and (.data.modelVersion | length) == 64' >/dev/null
+  score="$(request "$base/records/score-history?date=2025-03-04" | jq -er '.data[0].id')"
+  request "$base/records/score-history/$score" | jq -e '.data.preview == false' >/dev/null
+
   strategy="$(request "$base/waverider/strategies" | jq -er '.data[0].id')"
   result="$(request "$base/waverider/run" -d "{\"strategyId\":$strategy,\"tradeDate\":\"2025-03-04\"}")"
   run="$(jq -er '.data | select(.status=="SUCCESS") | .runId' <<< "$result")"
@@ -89,7 +96,7 @@ start_and_check() {
   done
   [[ "$ready" = 1 ]]
   if [[ "$target" != 24 ]]; then
-    [[ "$(mysql -N "$database" -e 'SELECT COUNT(*) FROM t_flyway_history WHERE version="53" AND success=1')" = 1 ]]
+    [[ "$(mysql -N "$database" -e 'SELECT COUNT(*) FROM t_flyway_history WHERE version="54" AND success=1')" = 1 ]]
     if [[ "$task_count" = 0 ]]; then
       [[ "$(mysql -N "$database" -e 'SELECT COUNT(*) FROM QRTZ_TRIGGERS')" = 0 ]]
     else

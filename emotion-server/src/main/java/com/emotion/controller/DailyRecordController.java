@@ -233,6 +233,18 @@ public class DailyRecordController {
      * 抹在 controller 而不是 service——{@code scoreDetail} 也被 recalc 等非 HTTP 路径间接依赖，
      * 那些线程上没有 SecurityContext，判据会静默变成"一律抹"。
      */
+    @GetMapping("/score-history")
+    public ApiResponse<List<com.emotion.vo.ScoreHistoryItem>> scoreHistory(@RequestParam String date) {
+        AuthContext.requireSuperAdmin("查看评分留档");
+        return ApiResponse.ok(dailyRecordService.scoreHistory(parse(date)));
+    }
+
+    @GetMapping("/score-history/{id}")
+    public ApiResponse<ScoreDetailVO> archivedScore(@PathVariable Long id) {
+        AuthContext.requireSuperAdmin("查看评分留档");
+        return ApiResponse.ok(dailyRecordService.archivedScore(id));
+    }
+
     @GetMapping("/score-detail")
     public ApiResponse<ScoreDetailVO> scoreDetail(@RequestParam String date) {
         ScoreDetailVO vo = dailyRecordService.scoreDetail(parse(date));

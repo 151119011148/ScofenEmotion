@@ -214,6 +214,7 @@ public class WaveRiderEngine {
                 if (row.getSuggestPosition() != null && scoring != null) {
                     row.setPositionTemperature(scoring.getTemperature());
                     row.setPositionScoreVersion(scoring.getScoreModelVersion());
+                    row.setPositionScoreAt(scoring.getScoredAt());
                     row.setPositionEvaluatedAt(LocalDateTime.now(TradingCalendar.ZONE));
                 }
             }
@@ -551,6 +552,7 @@ public class WaveRiderEngine {
                         .set(CandidateStock::getSuggestPosition, amount)
                         .set(CandidateStock::getPositionTemperature, scoring.getTemperature())
                         .set(CandidateStock::getPositionScoreVersion, scoring.getScoreModelVersion())
+                        .set(CandidateStock::getPositionScoreAt, scoring.getScoredAt())
                         .set(CandidateStock::getPositionEvaluatedAt, LocalDateTime.now(TradingCalendar.ZONE)));
             }
         }

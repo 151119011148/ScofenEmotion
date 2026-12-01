@@ -239,6 +239,7 @@ public class DailyRecord {
     private String compareNote;
 
     @com.fasterxml.jackson.annotation.JsonIgnore
+    @TableField(select = false)
     private String scoreDetailJson;
     private String scoreModelVersion;
     private LocalDateTime scoredAt;

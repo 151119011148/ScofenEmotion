@@ -35,13 +35,15 @@ public class ShoubanService {
     private final IndustryClassifyService industryClassify;
     /** 首板「站上 250 日均线」的判定留档，只读。 */
     private final FirstBoardScreenService screenService;
+    private final TradingCalendar calendar;
 
     public ShoubanService(MarketStockMapper marketStockMapper,
                           IndustryClassifyService industryClassify,
-                          FirstBoardScreenService screenService) {
+                          FirstBoardScreenService screenService, TradingCalendar calendar) {
         this.marketStockMapper = marketStockMapper;
         this.industryClassify = industryClassify;
         this.screenService = screenService;
+        this.calendar = calendar;
     }
 
     public ShoubanVO vo(LocalDate requested) {
@@ -49,9 +51,10 @@ public class ShoubanService {
         List<MarketStock> todayZT = listPool(date, MarketStock.POOL_LIMIT_UP);
         List<MarketStock> todayZB = listPool(date, MarketStock.POOL_BROKEN);
 
-        LocalDate prev = marketStockMapper.prevDetailDate(date);
+        LocalDate prev = calendar.previous(date);
         Map<String, Integer> prevBoard = new HashMap<>();
-        boolean prevAvailable = prev != null;
+        Integer prevState = marketStockMapper.poolBatchStatus(prev);
+        boolean prevAvailable = prevState != null ? prevState == 1 : marketStockMapper.hasLegacyQuoteRows(prev);
         if (prevAvailable) {
             for (MarketStock row : listPool(prev, MarketStock.POOL_LIMIT_UP)) {
                 prevBoard.put(row.getCode(), row.getConsecutive() == null ? 1 : row.getConsecutive());
