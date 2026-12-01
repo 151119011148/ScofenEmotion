@@ -21,8 +21,9 @@ deploy/alinux/
 └── README.md            # 本文档
 ```
 
-同层还有 `deploy/init_full.sql`：全量数据库初始化脚本（自带 `CREATE DATABASE emotion_dashboard`，
-含 `t_flyway_history` 已记录的迁移版本，导入后 Flyway 校验直接通过）。
+GitHub Actions 在隔离 MySQL 上验证空库和基线迁移，再将已验证的 jar 与 dist 交给发布任务。数据库结构由 Flyway 管理。日常发版保留线上数据库。新机执行时可显式设置 SKIP_DB_INIT=0 来创建空数据库。
+
+生产凭据放在仓库的 Actions Secrets。必填 ALINUX_HOST、ALINUX_SSH_USER、ALINUX_SSH_PASS，必要时配置 ALINUX_MYSQL_PASS。发版以库连通的 Actuator、首页、发布提交标识和 API 探活为准。失败时脚本尝试恢复前一版应用产物。数据库迁移需要单独制定恢复操作，尤其是有新数据写入时。
 
 ## 快速开始
 

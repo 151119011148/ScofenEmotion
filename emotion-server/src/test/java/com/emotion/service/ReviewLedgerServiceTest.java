@@ -19,6 +19,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.HashMap;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -463,6 +464,16 @@ class ReviewLedgerServiceTest {
             calls++;
             this.rows.add(new ArrayList<>(rows));
             return rows.size();
+        }
+
+        @Override
+        public Map<String, BigDecimal> previousCosts(Long userId, LocalDate date, java.util.Collection<String> codes) {
+            Map<String, BigDecimal> out = new HashMap<>();
+            for (String code : codes) {
+                Position prior = lastWithCostBefore(userId, code, date);
+                if (prior != null) out.put(code, prior.getCostPrice());
+            }
+            return out;
         }
 
         @Override

@@ -52,5 +52,7 @@ public class PositionHistory {
     private String planBreak;
     private String planLow;
     private String planFall;
+    private Integer executed;
+    private String actualAction;
     private LocalDateTime createdAt;
 }

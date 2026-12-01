@@ -24,6 +24,9 @@ public class ScoreDetailVO {
     private LocalDate tradeDate;
     /** 生效模型标识（five_dim / ultra_short）；缺树时 "BUILTIN"。 */
     private String modelKey;
+    private String modelVersion;
+    private java.time.LocalDateTime scoredAt;
+    private boolean preview;
     /** 5 维的完整 eval 树：直属 subs + 每复合子的层。未评的子 {@code score=null}。 */
     private List<BoardScoreCalculator.NodeEval> dims = new ArrayList<>();
     /** 0-100 总分；全维未评时 null。 */

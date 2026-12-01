@@ -17,7 +17,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
-import * as echarts from 'echarts'
+import * as echarts from '../utils/charts'
 import AxisZoomBar from './AxisZoomBar.vue'
 import { useCurveZoom, MIN_SPAN } from '../utils/curveZoom'
 import { STAGE_COLORS, NO_STAGE_COLOR, bandRanges, bandOfPoint } from '../utils/stages'

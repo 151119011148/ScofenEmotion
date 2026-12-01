@@ -14,7 +14,6 @@
 #   1) 装了 expect（macOS/Linux 一般自带；没有则 brew install expect）
 #   2) 装好 mvn 和一个可用 node（本机 node 若被 TRAE 自带坏二进制顶到 PATH 最前，
 #      脚本会自动兜底探测 $HOME/.local/node 等真实 node）
-#   3) 已有 deploy/init_full.sql（全量数据库初始化脚本，自带 CREATE DATABASE）
 #
 # 环境变量
 #   ALINUX_HOST        服务器公网 IP           【必填】；也可写在本机 deploy/alinux/deploy.env
@@ -25,9 +24,8 @@
 #   EMOTION_DB_PORT    上面那个端口                       默认 3306
 #                      这两个只决定④步生成给**生产**用的那份配置里的 url；本机联调不受影响
 #                      （本机读的是环境变量 ${MYSQL_IP:localhost} 或你自己那份未入库的 application-local.yml）。
-#   SKIP_DB_INIT       可选；=1 跳过③整库导入，只发代码。init_full.sql 对每张表都
-#                      DROP TABLE IF EXISTS，跑了就把线上数据退回那份 dump 的快照时刻，
-#                      纯代码/无表结构变更的发版应该设这个（④仍会解析 MySQL 密码）
+#   SKIP_DB_INIT       默认 1。显式设为 0 时只创建空数据库，表结构由 Flyway 管理。
+#   RELEASE_ARTIFACT_DIR  CI 已验证产物目录；空值时本地执行测试与构建。
 #   ROTATE_JWT_SECRET  可选；=1 强制换一把新的 JWT 签名密钥，**会让所有在线会话立刻失效**
 #                      （需要重新登录）。默认不换——密钥存在服务器 $REMOTE_APP/jwt.secret 里
 #                      长期复用，所以发版不再等于踢人。只有怀疑密钥泄漏、或就是要清场时才用它。
@@ -39,7 +37,7 @@
 # 流程（幂等，可重复执行）
 #   ① 本机构建后端 fat jar + 前端 dist
 #   ② 上传一台命令行手动 mkdir + 上传 jar / dist / 配置文件
-#   ③ 服务器初始化 MySQL 数据库并导入 init_full.sql
+#   ③ 按需创建空数据库，由 Flyway 执行迁移
 #   ④ 写生产 application-local.yml、装 systemd 服务并启动后端(8080)
 #   ⑤ 部署前端静态文件 + 配置 Nginx(80)，/api 反代 8080
 #   ⑥ 健康检查（首页 200 + 登录接口探活）
@@ -75,7 +73,7 @@ REMOTE_APP=/opt/emotion/app      # 后端 jar + application-local.yml 目录
 REMOTE_WEB=/var/www/emotion-web  # 前端静态页根目录
 
 PROJECT_ROOT="$(cd "$BASE_DIR/../.." && pwd)"    # emotion 项目根
-INIT_SQL="$BASE_DIR/../init_full.sql"            # deploy/init_full.sql
+RELEASE_SHA="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
 
 TMP_DIR="$(mktemp -d)"                            # 本次部署临时工作目录
 LOG_SSH="$TMP_DIR/remote.log"                     # 远端命令输出留痕
@@ -123,8 +121,16 @@ find_real_node() {
 
 # ---------------- ① 本机构建 ----------------
 build() {
+  if [[ -n "${RELEASE_ARTIFACT_DIR:-}" ]]; then
+    local artifacts=("$RELEASE_ARTIFACT_DIR"/emotion-server/target/emotion-server-*.jar)
+    [[ -f "${artifacts[0]}" && -f "$RELEASE_ARTIFACT_DIR/emotion-web/dist/index.html" ]] || die "缺少已验证产物"
+    [[ "$(cat "$RELEASE_ARTIFACT_DIR/emotion-web/dist/release.txt")" == "$RELEASE_SHA" ]] || die "构建与发布提交不一致"
+    cp "${artifacts[0]}" "$TMP_DIR/emotion-server.jar"
+    cp -r "$RELEASE_ARTIFACT_DIR/emotion-web/dist" "$TMP_DIR/web"
+    return
+  fi
   log "① [1/6] 构建后端 fat jar"
-  ( cd "$PROJECT_ROOT/emotion-server" && mvn -q -DskipTests clean package )
+  ( cd "$PROJECT_ROOT/emotion-server" && mvn -q clean verify )
   local jar
   jar="$(ls "$PROJECT_ROOT"/emotion-server/target/emotion-server-*.jar 2>/dev/null | grep -v '\.original$' | head -n1)"
   [ -n "$jar" ] || die "找不到 emotion-server fat jar，请检查 mvn 是否成功"
@@ -136,6 +142,7 @@ build() {
   log "      使用 node: $node (v$("$node" -v | sed s/^v//))"
   ( cd "$PROJECT_ROOT/emotion-web" && "$node" node_modules/vite/bin/vite.js build )
   cp -r "$PROJECT_ROOT/emotion-web/dist" "$TMP_DIR/web"
+  printf '%s\n' "$RELEASE_SHA" > "$TMP_DIR/web/release.txt"
 }
 
 # ---------------- ③ 服务器 MySQL 建库 + 导入 ----------------
@@ -240,12 +247,9 @@ render_local_yml() {
 }
 
 server_mysql_init() {
-  log "③ [3/6] 初始化 MySQL 并导入 deploy/init_full.sql"
-
+  log "③ [3/6] 创建数据库（如需），Flyway 负责迁移"
   resolve_mysql_pass
-  upload "$INIT_SQL" "/tmp/init_full.sql"
-  remote_exec "mysql -uroot -p\"$MYSQL_PASS\" < /tmp/init_full.sql && echo IMPORT_OK"
-  remote_exec "mysql -uroot -p\"$MYSQL_PASS\" -N -e 'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=\"emotion_dashboard\";'"
+  remote_exec "mysql -uroot -p\"$MYSQL_PASS\" -e 'CREATE DATABASE IF NOT EXISTS emotion_dashboard CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'"
 }
 
 # ---------------- ④ 后端：传 jar + 生成生产配置 + 起 systemd ----------------
@@ -261,12 +265,16 @@ server_deploy_backend() {
   # 所以发版不再让在线会话失效——想主动清场才 ROTATE_JWT_SECRET=1。
   resolve_jwt_secret
   render_local_yml
-  upload "$TMP_DIR/application-local.yml" "$REMOTE_APP/application-local.yml"
+  upload "$TMP_DIR/application-local.yml" "$REMOTE_APP/application-local.yml.new"
 
   upload "$CONFIG_DIR/emotion-server.service" "/tmp/emotion-server.service"
   # chmod 600：application-local.yml 是 scp 落下来的，默认 644＝本机任何账号都能读走 DB 口令和签名密钥。
   # 服务跑在 root 下（unit 没有 User=），收紧到 600 不影响它读自己的配置。
-  remote_exec "chmod 600 $REMOTE_APP/application-local.yml &&
+  remote_exec "chmod 600 $REMOTE_APP/application-local.yml.new &&
+               if [ -f $REMOTE_APP/emotion-server.jar ]; then cp -p $REMOTE_APP/emotion-server.jar $REMOTE_APP/emotion-server.jar.previous.$RELEASE_SHA; fi &&
+               if [ -f $REMOTE_APP/application-local.yml ]; then cp -p $REMOTE_APP/application-local.yml $REMOTE_APP/application-local.yml.previous.$RELEASE_SHA; fi &&
+               if [ -f /etc/systemd/system/emotion-server.service ]; then cp -p /etc/systemd/system/emotion-server.service $REMOTE_APP/emotion-server.service.previous.$RELEASE_SHA; fi &&
+               mv -f $REMOTE_APP/application-local.yml.new $REMOTE_APP/application-local.yml &&
                mv -f $REMOTE_APP/emotion-server.jar.new $REMOTE_APP/emotion-server.jar &&
                cp /tmp/emotion-server.service /etc/systemd/system/emotion-server.service &&
                systemctl daemon-reload &&
@@ -281,56 +289,60 @@ server_deploy_frontend() {
 
   ( cd "$TMP_DIR" && tar -czf dist.tgz -C web . )
   upload "$TMP_DIR/dist.tgz" "/tmp/dist.tgz"
-  # 解包后必须自己把权限归一遍：tar 带上来的是**构建机当时的 umask**，本机一旦是 077，
-  # dist 就落成目录 0700／文件 0600，而 nginx 是以 nginx 用户读静态文件的，整站直接 403
-  # （2026-10-11 发版踩过，⑥ 步只报「前端首页未就绪，最后 HTTP=403」，看着像 nginx 坏了）。
-  remote_exec "mkdir -p $REMOTE_WEB &&
-               cd $REMOTE_WEB &&
-               rm -rf * &&
-               tar -xzf /tmp/dist.tgz &&
-               find . -name '._*' -delete &&
-               chown -R root:root . &&
-               find . -type d -exec chmod 755 {} + &&
-               find . -type f -exec chmod 644 {} + &&
-               echo WEB_UNPACKED"
+  remote_exec "set -e
+               stage=\$(mktemp -d $REMOTE_WEB/.stage.XXXXXX)
+               trap 'rm -rf -- \"\$stage\"' EXIT
+               tar -xzf /tmp/dist.tgz -C \"\$stage\"
+               find \"\$stage\" -type d -exec chmod 755 {} +
+               find \"\$stage\" -type f -exec chmod 644 {} +
+               test \"\$(cat \"\$stage/release.txt\")\" = '$RELEASE_SHA'
+               if [ -f $REMOTE_WEB/index.html ]; then cp -p $REMOTE_WEB/index.html $REMOTE_WEB/.index.previous.$RELEASE_SHA; fi
+               if [ -f $REMOTE_WEB/release.txt ]; then cp -p $REMOTE_WEB/release.txt $REMOTE_WEB/.release.previous.$RELEASE_SHA; fi
+               mkdir -p $REMOTE_WEB/assets
+               cp -a \"\$stage/assets/.\" $REMOTE_WEB/assets/
+               mv \"\$stage/index.html\" $REMOTE_WEB/index.html
+               mv \"\$stage/release.txt\" $REMOTE_WEB/release.txt"
 
   upload "$CONFIG_DIR/emotion-web.conf" "/tmp/emotion-web.conf"
-  remote_exec "cp /tmp/emotion-web.conf /etc/nginx/conf.d/emotion-web.conf &&
+  remote_exec "if [ -f /etc/nginx/conf.d/emotion-web.conf ]; then cp -p /etc/nginx/conf.d/emotion-web.conf $REMOTE_APP/nginx.previous.$RELEASE_SHA; fi &&
+               cp /tmp/emotion-web.conf /etc/nginx/conf.d/emotion-web.conf &&
                nginx -t &&
                nginx -s reload &&
                echo NGINX_RELOADED"
 }
 
 # ---------------- ⑥ 健康检查 ----------------
-health_check() {
-  log "⑥ [6/6] 健康检查"
-  local code api i
-  for i in $(seq 1 20); do                                     # 最多等 60s
-    code="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://$SERVER_IP/" || true)"
-    [ "$code" = "200" ] && { log "   前端页面 OK (HTTP 200)"; break; }
-    sleep 3
-  done
-  [ "$code" = "200" ] || warn "   前端首页未就绪，最后 HTTP=$code，请人工核查"
+backend_health() {
+  remote_exec "for i in \$(seq 1 45); do
+     if systemctl is-active --quiet emotion-server && curl -fsS -m 2 http://127.0.0.1:8080/actuator/health | grep -q '\"status\":\"UP\"'; then exit 0; fi
+     sleep 2
+   done
+   journalctl -u emotion-server -n 45 --no-pager
+   exit 1"
+}
 
-  # 后端要单独轮：前端是 nginx 直接给静态文件，秒回 200，跟后端起没起来毫无关系，
-  # 所以上面那个循环几乎立刻 break；而 Spring Boot 实测要 22~27 s（Flyway 校验 + Quartz 装载）。
-  # 原来这里只探一次，每次都落在启动窗口里拿到 nginx 的 502，于是「后端响应异常」成了每次发版的固定误报。
-  api=""
-  for i in $(seq 1 40); do                                     # 最多等 120s
-    api="$(curl -s -m 5 -X POST "http://$SERVER_IP/api/auth/login" \
-            -H 'Content-Type: application/json' \
-            -d '{"username":"__probe__","password":"__probe__"}' || true)"
-    case "$api" in
-      *'"code":400'*) break ;;                                 # 拿到业务错误码就说明后端真的起来了
-    esac
-    sleep 3
-  done
-  echo "   后端 /api 登录探活响应（无效凭据应返回业务错误码，等待约 $((i * 3)) s）:"
-  echo "   $api"
-  case "$api" in
-    *'"code":400'*) log "   后端正常（返回 400 业务错误，符合预期）" ;;
-    *) warn "   后端响应异常，请查看日志：ssh ... journalctl -u emotion-server -n 100" ;;
-  esac
+health_check() {
+  log "⑥ [6/6] 验证首页、版本和 API"
+  curl -fsS -m 8 "http://$SERVER_IP/" >/dev/null || return 1
+  [[ "$(curl -fsS -m 8 "http://$SERVER_IP/release.txt?version=$RELEASE_SHA")" == "$RELEASE_SHA" ]] || return 1
+  [[ "$(curl -s -o /dev/null -m 8 -w '%{http_code}' "http://$SERVER_IP/api/auth/ping")" == 401 ]]
+}
+
+restore_previous() {
+  warn "发布验证失败，尝试切回之前的应用产物"
+  remote_exec "if [ -f $REMOTE_APP/emotion-server.jar.previous.$RELEASE_SHA ]; then
+      mv -f $REMOTE_APP/emotion-server.jar.previous.$RELEASE_SHA $REMOTE_APP/emotion-server.jar
+      if [ -f $REMOTE_APP/application-local.yml.previous.$RELEASE_SHA ]; then mv -f $REMOTE_APP/application-local.yml.previous.$RELEASE_SHA $REMOTE_APP/application-local.yml; fi
+      if [ -f $REMOTE_APP/emotion-server.service.previous.$RELEASE_SHA ]; then cp -p $REMOTE_APP/emotion-server.service.previous.$RELEASE_SHA /etc/systemd/system/emotion-server.service; fi
+      systemctl daemon-reload
+      systemctl restart emotion-server
+    fi
+    if [ -f $REMOTE_WEB/.index.previous.$RELEASE_SHA ]; then mv -f $REMOTE_WEB/.index.previous.$RELEASE_SHA $REMOTE_WEB/index.html; fi
+    if [ -f $REMOTE_WEB/.release.previous.$RELEASE_SHA ]; then mv -f $REMOTE_WEB/.release.previous.$RELEASE_SHA $REMOTE_WEB/release.txt; fi
+    if [ -f $REMOTE_APP/nginx.previous.$RELEASE_SHA ]; then
+      cp -p $REMOTE_APP/nginx.previous.$RELEASE_SHA /etc/nginx/conf.d/emotion-web.conf
+      nginx -t && nginx -s reload
+    fi" || true
 }
 
 # ---------------- 主流程 ----------------
@@ -343,16 +355,19 @@ main() {
   log "② [2/6] 准备远端目录"
   remote_exec "mkdir -p $REMOTE_APP $REMOTE_WEB"
 
-  if [ "${SKIP_DB_INIT:-0}" = "1" ]; then
-    log "③ [3/6] 跳过整库导入（SKIP_DB_INIT=1），服务器沿用现有数据"
-    resolve_mysql_pass      # ④ 写 application-local.yml 仍需要
+  if [ "${SKIP_DB_INIT:-1}" = "1" ]; then
+    log "③ [3/6] 沿用服务器现有数据库"
+    resolve_mysql_pass
   else
-    [ -f "$INIT_SQL" ] || die "缺少数据库初始化脚本：$INIT_SQL"
     server_mysql_init
   fi
-  server_deploy_backend # ④ 后端 + systemd
-  server_deploy_frontend # ⑤ 前端 + nginx
-  health_check          # ⑥ 健康检查
+  set -E
+  trap 'restore_previous; exit 1' ERR
+  server_deploy_backend
+  backend_health
+  server_deploy_frontend
+  health_check
+  trap - ERR
 
   log "部署完成 ✔  浏览器打开 http://$SERVER_IP/"
   log "远端后端日志: journalctl -u emotion-server -f（生产配置见 $REMOTE_APP/application-local.yml）"

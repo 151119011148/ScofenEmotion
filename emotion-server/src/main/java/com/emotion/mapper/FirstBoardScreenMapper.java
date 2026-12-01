@@ -2,6 +2,7 @@ package com.emotion.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.emotion.entity.FirstBoardScreen;
+import com.emotion.vo.FirstBoardScreenState;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
@@ -15,6 +16,17 @@ import java.util.List;
  * 读侧是 D6 首板生态与 D9 候选池。
  */
 public interface FirstBoardScreenMapper extends BaseMapper<FirstBoardScreen> {
+
+    @Insert("INSERT INTO t_first_board_screen_state(trade_date,status,missing_count,mismatch_count,published_at) "
+            + "VALUES(#{date},#{status},#{missing},#{mismatch},IF(#{complete},NOW(),NULL)) ON DUPLICATE KEY UPDATE "
+            + "status=VALUES(status), missing_count=VALUES(missing_count), mismatch_count=VALUES(mismatch_count), "
+            + "updated_at=NOW(), published_at=COALESCE(VALUES(published_at),published_at)")
+    int mark(@Param("date") LocalDate date, @Param("status") String status, @Param("missing") int missing,
+             @Param("mismatch") int mismatch, @Param("complete") boolean complete);
+
+    @Select("SELECT * FROM t_first_board_screen_state WHERE trade_date BETWEEN #{from} AND #{to} ORDER BY trade_date")
+    List<FirstBoardScreenState> states(@Param("from") LocalDate from, @Param("to") LocalDate to);
+
 
     /** 整日替换的第一步：当天重算就先把当天旧行清掉，一个交易日对一只票只该有一份判定。 */
     @Delete("DELETE FROM t_first_board_screen WHERE trade_date = #{date}")

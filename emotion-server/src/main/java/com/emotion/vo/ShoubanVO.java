@@ -35,6 +35,7 @@ public class ShoubanVO {
     private Boolean screenAvailable;
     /** 判过的首板只数（含未通过的）。 */
     private Integer screenedCount;
+    private FirstBoardScreenState screenState;
     /** 两条判据都过的只数。 */
     private Integer screenPassedCount;
     /** 当日天梯（2 板及以上）覆盖的题材并集只数——大面积淘汰时这句话是答案的一半。 */

@@ -31,7 +31,7 @@ StartLimitBurst=5
 # 有专门部署账号时可用 User=xxx；root 部署最省事，这里就用默认即可
 WorkingDirectory=/opt/emotion/app
 # 内存只有 1.8G，JVM 堆压到 512m，留足内存给 MySQL 和 OS
-ExecStart=/usr/bin/java -Xms256m -Xmx512m -jar /opt/emotion/app/emotion-server.jar
+ExecStart=/usr/bin/java -Xms256m -Xmx512m -jar /opt/emotion/app/emotion-server.jar --spring.profiles.active=local,prod
 # 定时行情拉取是常驻任务，挂了自动拉起；RestartSec 间隔避免疯狂重启刷日志
 Restart=always
 RestartSec=5

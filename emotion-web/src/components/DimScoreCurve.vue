@@ -28,7 +28,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
-import * as echarts from 'echarts'
+import * as echarts from '../utils/charts'
 import AxisZoomBar from './AxisZoomBar.vue'
 import { useCurveZoom, DEFAULT_SPAN, MIN_SPAN } from '../utils/curveZoom'
 import { fiveDimBandOf } from '../utils/scores'

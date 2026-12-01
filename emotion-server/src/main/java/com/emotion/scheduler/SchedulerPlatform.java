@@ -61,7 +61,7 @@ public class SchedulerPlatform implements ApplicationRunner {
      * 本地连的是同一个库，QRTZ_* 也是同一批表，两个进程一起调度会互相抢触发器，
      * 抢输的那边按 misfire_policy=DO_NOTHING 直接不补，当天任务就哑了。
      */
-    @Value("${scheduler.enabled:true}")
+    @Value("${scheduler.enabled:false}")
     private boolean schedulerEnabled;
 
     private final Scheduler scheduler;

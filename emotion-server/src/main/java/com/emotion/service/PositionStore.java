@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.emotion.entity.Position;
 import com.emotion.entity.PositionHistory;
+import com.emotion.exception.BizException;
 import com.emotion.mapper.PositionHistoryMapper;
 import com.emotion.mapper.PositionMapper;
 import org.slf4j.Logger;
@@ -12,8 +13,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.nio.charset.StandardCharsets;
+import org.springframework.util.DigestUtils;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.Collection;
 
 /**
  * 持仓与纪律台账的读写。复盘 md 一天几条 {@code 持仓:} 就落几行。
@@ -47,6 +53,7 @@ public class PositionStore {
         if (rows == null) {
             return -1;
         }
+        lockOwner(userId);
         snapshot(userId, date);
         mapper.delete(new LambdaQueryWrapper<Position>()
                 .eq(Position::getUserId, userId)
@@ -56,6 +63,28 @@ public class PositionStore {
         }
         log.info("{} 持仓台账写入 {} 行（已快照旧行）", date, rows.size());
         return rows.size();
+    }
+
+    void lockOwner(Long userId) {
+        mapper.lockOwner(userId);
+    }
+
+    static String revision(List<Position> rows) {
+        StringBuilder data = new StringBuilder();
+        for (Position row : rows) {
+            String action = row.getActualAction() == null ? "" : row.getActualAction();
+            data.append(row.getId()).append(':').append(row.getExecuted()).append(':')
+                    .append(action.length()).append(':').append(action).append('|');
+        }
+        return DigestUtils.md5DigestAsHex(data.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    List<Position> checkedRows(Long userId, LocalDate date, String expected) {
+        List<Position> rows = read(userId, date);
+        if (!revision(rows).equals(expected)) {
+            throw new BizException("这天的台账已被更新，请刷新后再保存");
+        }
+        return rows;
     }
 
     /** 把当天全部旧行快照进 t_position_history：DELETE 前先存下落盘，误操作可回滚。 */
@@ -92,6 +121,8 @@ public class PositionStore {
             h.setPlanBreak(p.getPlanBreak());
             h.setPlanLow(p.getPlanLow());
             h.setPlanFall(p.getPlanFall());
+            h.setExecuted(p.getExecuted());
+            h.setActualAction(p.getActualAction());
             snap.add(h);
         }
         for (int from = 0; from < snap.size(); from += CHUNK) {
@@ -112,7 +143,12 @@ public class PositionStore {
         return mapper.selectOne(new LambdaQueryWrapper<Position>()
                 .eq(Position::getUserId, userId)
                 .eq(Position::getExecuted, 0)
-                .ne(Position::getStatus, "今日清仓")
+                .and(q -> q.isNull(Position::getStatus).or().ne(Position::getStatus, "今日清仓"))
+                .and(q -> q.apply("NULLIF(TRIM(next_day_plan), '') IS NOT NULL")
+                        .or().apply("NULLIF(TRIM(plan_open), '') IS NOT NULL")
+                        .or().apply("NULLIF(TRIM(plan_break), '') IS NOT NULL")
+                        .or().apply("NULLIF(TRIM(plan_low), '') IS NOT NULL")
+                        .or().apply("NULLIF(TRIM(plan_fall), '') IS NOT NULL"))
                 .le(Position::getTradeDate, beforeOrEqual)
                 .orderByDesc(Position::getTradeDate)
                 .orderByAsc(Position::getId)
@@ -124,7 +160,12 @@ public class PositionStore {
         return mapper.selectList(new LambdaQueryWrapper<Position>()
                 .eq(Position::getUserId, userId)
                 .eq(Position::getExecuted, 0)
-                .ne(Position::getStatus, "今日清仓")
+                .and(q -> q.isNull(Position::getStatus).or().ne(Position::getStatus, "今日清仓"))
+                .and(q -> q.apply("NULLIF(TRIM(next_day_plan), '') IS NOT NULL")
+                        .or().apply("NULLIF(TRIM(plan_open), '') IS NOT NULL")
+                        .or().apply("NULLIF(TRIM(plan_break), '') IS NOT NULL")
+                        .or().apply("NULLIF(TRIM(plan_low), '') IS NOT NULL")
+                        .or().apply("NULLIF(TRIM(plan_fall), '') IS NOT NULL"))
                 .le(Position::getTradeDate, beforeOrEqual)
                 .orderByDesc(Position::getTradeDate)
                 .orderByAsc(Position::getId)
@@ -142,7 +183,7 @@ public class PositionStore {
         return mapper.selectList(new LambdaQueryWrapper<Position>()
                 .eq(Position::getUserId, userId)
                 .eq(Position::getExecuted, 1)
-                .isNotNull(Position::getActualAction)
+                .apply("NULLIF(TRIM(actual_action), '') IS NOT NULL")
                 .orderByDesc(Position::getTradeDate)
                 .orderByAsc(Position::getId)
                 .last("LIMIT " + Math.max(1, limit)));
@@ -180,9 +221,20 @@ public class PositionStore {
                 .last("LIMIT 1"));
     }
 
+    public Map<String, java.math.BigDecimal> previousCosts(Long userId, LocalDate date, Collection<String> codes) {
+        Map<String, java.math.BigDecimal> costs = new HashMap<>();
+        if (!codes.isEmpty()) {
+            for (Position row : mapper.priorCosts(userId, date, codes)) {
+                costs.putIfAbsent(row.getStockCode(), row.getCostPrice());
+            }
+        }
+        return costs;
+    }
+
     /** 标记某持仓已执行：回填真实动作，并把 executed 置 1，闭环完成。 */
     @Transactional(rollbackFor = Exception.class)
     public boolean markExecuted(Long userId, Long positionId, String actualAction) {
+        lockOwner(userId);
         return mapper.update(null, new LambdaUpdateWrapper<Position>()
                 .eq(Position::getId, positionId)
                 .eq(Position::getUserId, userId)

@@ -143,10 +143,11 @@
       </div>
       <div v-show="screenOpen" class="list-body">
         <!-- 未判／判了零只都要说清楚：这块的空有三种，静默折叠等于让「没有」看起来像「坏了」 -->
-        <div v-if="!screenReady" class="list-empty">
-          当日还没判。年线要逐只拉一年日 K，只有 15:30 选股任务算得动，本页只读留档
+        <div v-if="vo.screenState && vo.screenState.status !== 'COMPLETE'" class="list-empty">
+          {{ screenStatusText(vo.screenState) }}
         </div>
-        <div v-else-if="!screenedPassed.length" class="list-empty">
+        <div v-if="!screenReady && !vo.screenState" class="list-empty">当日暂无年线筛选记录</div>
+        <div v-else-if="screenReady && !screenedPassed.length && (!vo.screenState || vo.screenState.status === 'COMPLETE')" class="list-empty">
           {{ $canRule
             ? `已判 ${nz(vo.screenedCount)} 只首板，没有一只收盘价站上 250 日均线`
             : `已判 ${nz(vo.screenedCount)} 只首板，没有符合条件的` }}
@@ -229,6 +230,7 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { prdApi, recordApi } from '../api/modules'
 import { signed, fiveDimBandClassOf } from '../utils/scores'
+import { shiftDate } from '../utils/marketDates'
 import { useTradingCalendar } from '../utils/tradingCalendar'
 import { canSeeRules } from '../utils/ruleVisibility'
 import { openStockTape } from '../utils/stockTape'
@@ -265,6 +267,15 @@ const bombedRows = computed(() => vo.value?.bombed || [])
 const prevReady = computed(() => vo.value?.prevAvailable === true)
 
 /* ---- 高低切年线种子：判据在 15:30 选股链路里算好落库，这里只读 ---- */
+function screenStatusText(state) {
+  if (state.status === 'WAITING_POOLS') return '收盘行情未齐，等待筛选'
+  if (state.status === 'FAILED') return '本次筛选失败，可回补'
+  if (state.status === 'INCOMPLETE') {
+    const saved = state.publishedAt ? '，下方为上一次完整结果' : '，下方仅显示已判样本'
+    return '日线缺失 ' + state.missingCount + ' 只，复权待核对 ' + state.mismatchCount + ' 只' + saved
+  }
+  return '等待筛选'
+}
 const screenReady = computed(() => vo.value?.screenAvailable === true)
 /** 档位标。1 是天梯里完全没有该题材，2 是撞上当天最高板那一口，3 是其余。 */
 const TIER_LABEL = { 1: '梯队空白', 2: '同最高板', 3: '其余' }
@@ -392,13 +403,10 @@ function moneyText(v) {
 }
 
 /** 补 T00:00:00 按本地时区解析，否则 new Date('2026-09-04') 走 UTC 会少一天。 */
-function shiftDays(iso, days) {
-  const d = new Date(iso + 'T00:00:00')
-  d.setDate(d.getDate() - days)
-  return d.toLocaleDateString('en-CA')
-}
+let loadSequence = 0
 
 async function load() {
+  const request = ++loadSequence
   loading.value = true
   // 一次取数对应一个日子：分批 await 会让中途改日期时前后两批拼成两天
   const d = date.value
@@ -408,15 +416,16 @@ async function load() {
       prdApi.shouban(d).catch(() => null),
       scoring.loadDetail(d).catch(() => null),
       // 曲线与异动监管页同一取数口：range 返回按日升序，切出最近一段直接喂图
-      recordApi.getRange(shiftDays(d, LOOKBACK_DAYS), d).catch(() => null)
+      recordApi.getRange(shiftDate(d, -LOOKBACK_DAYS), d).catch(() => null)
     ])
+    if (request !== loadSequence || date.value !== d) return
     vo.value = res?.data || null
     curveRows.value = ((rangeRes && rangeRes.data) || []).slice(-CURVE_ROWS).map((r) => ({
       date: r.tradeDate,
       score: r.scoreFirst
     }))
   } finally {
-    loading.value = false
+    if (request === loadSequence) loading.value = false
   }
 }
 

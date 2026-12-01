@@ -5,6 +5,8 @@ import com.emotion.dto.DailyRecordRequest;
 import com.emotion.dto.ImportRequest;
 import com.emotion.dto.PredictionRequest;
 import com.emotion.dto.PositionRequest;
+import com.emotion.dto.PositionMoveRequest;
+import com.emotion.vo.PositionEditorVO;
 import com.emotion.entity.DailyRecord;
 import com.emotion.service.DailyRecordService;
 import com.emotion.service.CycleService;
@@ -263,6 +265,24 @@ public class DailyRecordController {
                                               @RequestParam String date,
                                               @RequestBody List<PositionRequest> rows) {
         return ApiResponse.ok(reviewLedgerService.savePositions(userId(auth), parse(date), rows));
+    }
+
+    @GetMapping("/positions/editor")
+    public ApiResponse<PositionEditorVO> positionEditor(Authentication auth, @RequestParam String date) {
+        return ApiResponse.ok(reviewLedgerService.positionEditor(userId(auth), parse(date)));
+    }
+
+    @PutMapping("/positions/editor")
+    public ApiResponse<PositionEditorVO> replacePositionEditor(Authentication auth,
+                                                              @RequestParam String date,
+                                                              @RequestParam String revision,
+                                                              @RequestBody List<PositionRequest> rows) {
+        return ApiResponse.ok(reviewLedgerService.replacePositionEditor(userId(auth), parse(date), rows, revision));
+    }
+
+    @PostMapping("/positions/exits")
+    public ApiResponse<Integer> recordExits(Authentication auth, @RequestBody PositionMoveRequest request) {
+        return ApiResponse.ok(reviewLedgerService.recordExits(userId(auth), request));
     }
 
     /** 读取某日持仓台账（三条段式扩展列随行返回），日期切换时前端回填编辑表。 */

@@ -1,8 +1,17 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import ElementPlus from 'element-plus'
+import {
+  ElAlert, ElAside, ElButton, ElCard, ElCheckbox, ElCol, ElCollapse, ElCollapseItem,
+  ElContainer, ElDatePicker, ElDialog, ElEmpty, ElForm, ElFormItem, ElHeader,
+  ElIcon, ElInput, ElInputNumber, ElLoading, ElMain, ElMenu, ElMenuItem, ElOption,
+  ElPopover, ElRadioButton, ElRadioGroup, ElRate, ElRow, ElSelect, ElTable,
+  ElTableColumn, ElTag, ElTooltip
+} from 'element-plus'
 import 'element-plus/dist/index.css'
-import * as ElementPlusIconsVue from '@element-plus/icons-vue'
+import {
+  Bell, DataAnalysis, DataLine, Aim, Histogram, Wallet, Odometer, Connection, Tickets,
+  SetUp, TrendCharts, EditPen, Plus, UserFilled, WarningFilled
+} from '@element-plus/icons-vue'
 import App from './App.vue'
 import router from './router'
 import { canSeeRules } from './utils/ruleVisibility'
@@ -10,7 +19,9 @@ import { canSeeRules } from './utils/ruleVisibility'
 const app = createApp(App)
 const pinia = createPinia()
 
-for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
+const icons = { Bell, DataAnalysis, DataLine, Aim, Histogram, Wallet, Odometer, Connection,
+  Tickets, SetUp, TrendCharts, EditPen, Plus, UserFilled, WarningFilled }
+for (const [key, component] of Object.entries(icons)) {
   app.component(key, component)
 }
 
@@ -20,5 +31,12 @@ app.use(pinia)
 // 放在 use(pinia) 之后——canSeeRules() 要取 store。
 Object.defineProperty(app.config.globalProperties, '$canRule', { get: canSeeRules })
 app.use(router)
-app.use(ElementPlus)
+const components = [
+  ElAlert, ElAside, ElButton, ElCard, ElCheckbox, ElCol, ElCollapse, ElCollapseItem,
+  ElContainer, ElDatePicker, ElDialog, ElEmpty, ElForm, ElFormItem, ElHeader,
+  ElIcon, ElInput, ElInputNumber, ElLoading, ElMain, ElMenu, ElMenuItem, ElOption,
+  ElPopover, ElRadioButton, ElRadioGroup, ElRate, ElRow, ElSelect, ElTable,
+  ElTableColumn, ElTag, ElTooltip
+]
+components.forEach(component => app.use(component))
 app.mount('#app')

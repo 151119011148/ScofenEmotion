@@ -105,7 +105,23 @@ public class MarketController {
     }
 
     @GetMapping("/snapshot")
-    public ApiResponse<MarketSnapshotVO> snapshot(@RequestParam(required = false) String date,
+    public ApiResponse<MarketSnapshotVO> storedSnapshot(@RequestParam(required = false) String date) {
+        LocalDate day = parse(date);
+        if (day == null) day = LocalDate.now(com.emotion.service.TradingCalendar.ZONE);
+        MarketSnapshotVO vo = new MarketSnapshotVO();
+        vo.setTradeDate(day);
+        com.emotion.entity.MarketDaily row = marketDailyStore.getByDate(day);
+        if (row != null) {
+            com.emotion.dto.MarketFields filled = new com.emotion.dto.MarketFields();
+            org.springframework.beans.BeanUtils.copyProperties(row, filled);
+            vo.setFilled(filled);
+            vo.setSnapshotDate(row.getTradeDate());
+        }
+        return ApiResponse.ok(vo);
+    }
+
+    @PostMapping("/snapshot")
+    public ApiResponse<MarketSnapshotVO> refreshSnapshot(@RequestParam(required = false) String date,
                                                   @RequestParam(defaultValue = "false") boolean refresh) {
         LocalDate tradeDate = parse(date);
         MarketSnapshotVO vo = marketDataService.snapshot(tradeDate, refresh);

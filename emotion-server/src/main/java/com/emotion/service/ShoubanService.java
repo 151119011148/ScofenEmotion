@@ -101,7 +101,9 @@ public class ShoubanService {
     private void applyScreen(ShoubanVO vo, List<MarketStock> firstRows, LocalDate date) {
         List<FirstBoardScreen> rows = screenService.list(date);
         vo.setScreenedCount(rows.size());
-        vo.setScreenAvailable(!rows.isEmpty());
+        com.emotion.vo.FirstBoardScreenState state = screenService.state(date);
+        vo.setScreenState(state);
+        vo.setScreenAvailable(!rows.isEmpty() || (state != null && state.getPublishedAt() != null));
         if (rows.isEmpty()) {
             vo.setScreenPassedCount(0);
             return;

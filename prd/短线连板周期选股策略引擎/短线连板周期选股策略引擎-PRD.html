@@ -131,6 +131,7 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
     <div class="masthead">
       <div class="kicker">PRODUCT REQUIREMENT DOCUMENT</div>
       <h1>WaveRider 短线连板周期选股策略引擎</h1>
+      <p>本页保留原始设计及研究记录。现行实现按收盘批次筛选，追加 D6 年线首板，按运行批次保留候选和 T+1 验证。A、B 两项均为行情表现。自动节点识别和成交模拟仍为设计项，现行使用说明以 <a href="../../README.md">仓库 README</a> 为准。</p>
       <div class="desc">将「身位板」与「节点票」两条短线审美原则产品化：可配置规则、可回溯回测、可每日自动产出候选池。
         v1.1 已用生产库真实数据对全部默认阈值完成回归标定；v1.2 补入情绪温度联合回测；v1.3 更正「首次封板时间」因子口径错误；
         <strong>v1.4 修正回测执行时点口径——原口径隐含「以 T 日涨停价买入」，实盘不可成交；改按 T+1 开盘价复算后，全样本由 +3.36% 转为 −0.20%（见 §12.5）</strong>。</div>

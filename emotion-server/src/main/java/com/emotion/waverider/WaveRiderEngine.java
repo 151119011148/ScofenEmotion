@@ -24,11 +24,13 @@ import com.emotion.service.DailyBarService;
 import com.emotion.service.FirstBoardScreenService;
 import com.emotion.service.NodeService;
 import com.emotion.service.WaveRiderConfigService;
+import com.emotion.service.TradingCalendar;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -92,6 +94,8 @@ public class WaveRiderEngine {
     /** 首板来源（站上年线）的判定留档，只读表：判据见 {@link #firstBoardSource}。 */
     private final FirstBoardScreenService screenService;
     private final ObjectMapper objectMapper;
+    private final TradingCalendar calendar;
+    private final TransactionTemplate transaction;
 
     public WaveRiderEngine(WaveRiderConfigService configService,
                            MarketStockMapper marketStockMapper,
@@ -104,7 +108,8 @@ public class WaveRiderEngine {
                            DailyBarService dailyBarService,
                            NodeService nodeService,
                            FirstBoardScreenService screenService,
-                           ObjectMapper objectMapper) {
+                           ObjectMapper objectMapper, TradingCalendar calendar,
+                           PlatformTransactionManager transactionManager) {
         this.configService = configService;
         this.marketStockMapper = marketStockMapper;
         this.stockMapper = stockMapper;
@@ -117,6 +122,8 @@ public class WaveRiderEngine {
         this.nodeService = nodeService;
         this.screenService = screenService;
         this.objectMapper = objectMapper;
+        this.calendar = calendar;
+        this.transaction = new TransactionTemplate(transactionManager);
     }
 
     /** 一次运行的产出，供 controller / task 直接组装响应。 */
@@ -157,11 +164,15 @@ public class WaveRiderEngine {
         }
     }
 
-    /** 当日三池是否已入库。定时任务用它决定「跑」还是「skip」，绝不写空候选。 */
     public boolean hasPoolData(LocalDate date) {
-        Long n = marketStockMapper.selectCount(new LambdaQueryWrapper<MarketStock>()
-                .eq(MarketStock::getTradeDate, date));
-        return n != null && n > 0;
+        if (!calendar.isTradingDay(date) || date.isAfter(LocalDate.now(TradingCalendar.ZONE))) return false;
+        Integer state = marketStockMapper.poolBatchStatus(date);
+        if (state != null) return state == 1;
+        return date.isBefore(LocalDate.now(TradingCalendar.ZONE)) && marketStockMapper.hasLegacyQuoteRows(date);
+    }
+
+    public LocalDate verificationDate(LocalDate date) {
+        return calendar.next(date);
     }
 
     // ------------------------------------------------------------------ 选股
@@ -171,12 +182,10 @@ public class WaveRiderEngine {
      *
      * @param dryRun true 时只算不落库（回测/试跑），候选仍会返回给调用方看
      */
-    @Transactional
     public Outcome run(Long strategyId, LocalDate tradeDate, String triggerType, boolean dryRun) {
-        long t0 = System.currentTimeMillis();
+        long started = System.currentTimeMillis();
         Strategy strategy = configService.requireStrategy(strategyId);
-        WaveRiderConfig cfg = configService.currentConfig(strategyId);
-
+        WaveRiderConfig cfg = configService.configOfVersion(strategy.getCurrentVersionId());
         StrategyRun run = new StrategyRun();
         run.setStrategyId(strategyId);
         run.setVersionId(strategy.getCurrentVersionId());
@@ -186,52 +195,54 @@ public class WaveRiderEngine {
         run.setStatus(StrategyRun.STATUS_RUNNING);
         run.setCandidateCount(0);
         run.setNodeCount(0);
-        run.setStartedAt(LocalDateTime.now());
+        run.setStartedAt(LocalDateTime.now(TradingCalendar.ZONE));
         runMapper.insert(run);
 
         Map<String, Integer> funnel = new LinkedHashMap<>();
         List<String> warnings = new ArrayList<>();
-        List<CandidateStock> chosen = new ArrayList<>();
-        String status = StrategyRun.STATUS_SUCCESS;
-        String error = null;
-
+        if (!hasPoolData(tradeDate)) {
+            warnings.add("CLOSE_POOLS_NOT_READY");
+            finishRun(run, StrategyRun.STATUS_SKIPPED, 0, funnel, warnings, started);
+            return new Outcome(run.getId(), run.getStatus(), new ArrayList<>(), funnel, warnings);
+        }
         try {
-            int nodeCount = countNodes(tradeDate);
-            run.setNodeCount(nodeCount);
-            if (nodeCount == 0) {
-                // 不是失败：没有节点日就只是没有节点票。身位板照跑。
-                warnings.add("NO_NODE");
-            }
-            chosen = select(strategyId, tradeDate, cfg, run.getId(), funnel, warnings);
-
-            if (!dryRun) {
-                // 整日替换：AC-9 要求同一天重跑多次候选行数不变（run 表会多行留痕）。
-                candidateMapper.delete(new LambdaQueryWrapper<CandidateStock>()
-                        .eq(CandidateStock::getStrategyId, strategyId)
-                        .eq(CandidateStock::getTradeDate, tradeDate));
-                for (CandidateStock c : chosen) {
-                    candidateMapper.insert(c);
+            run.setNodeCount(countNodes(tradeDate));
+            if (run.getNodeCount() == 0) warnings.add("NO_NODE");
+            DailyRecord scoring = scoringOf(tradeDate);
+            List<CandidateStock> chosen = select(strategyId, tradeDate, cfg, run.getId(), funnel, warnings, scoring);
+            for (CandidateStock row : chosen) {
+                if (row.getSuggestPosition() != null && scoring != null) {
+                    row.setPositionTemperature(scoring.getTemperature());
+                    row.setPositionScoreVersion(scoring.getScoreModelVersion());
+                    row.setPositionEvaluatedAt(LocalDateTime.now(TradingCalendar.ZONE));
                 }
             }
-            if (chosen.isEmpty()) {
-                status = StrategyRun.STATUS_EMPTY;
-            }
+            String status = chosen.isEmpty() ? StrategyRun.STATUS_EMPTY : StrategyRun.STATUS_SUCCESS;
+            transaction.executeWithoutResult(tx -> {
+                if (!dryRun) {
+                    for (CandidateStock candidate : chosen) candidateMapper.insert(candidate);
+                }
+                finishRun(run, status, chosen.size(), funnel, warnings, started);
+            });
+            return new Outcome(run.getId(), status, chosen, funnel, warnings);
         } catch (RuntimeException e) {
-            status = StrategyRun.STATUS_FAILED;
-            error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            run.setErrorMsg(truncate(message, 500));
             log.error("WaveRider 运行失败 strategy={} date={}", strategyId, tradeDate, e);
+            finishRun(run, StrategyRun.STATUS_FAILED, 0, funnel, warnings, started);
+            return new Outcome(run.getId(), run.getStatus(), new ArrayList<>(), funnel, warnings);
         }
+    }
 
+    private void finishRun(StrategyRun run, String status, int count, Map<String, Integer> funnel,
+                           List<String> warnings, long started) {
         run.setStatus(status);
-        run.setCandidateCount(chosen.size());
-        run.setErrorMsg(error);
+        run.setCandidateCount(count);
         run.setWarning(warnings.isEmpty() ? null : truncate(String.join(",", warnings), 120));
         run.setDetailJson(toJson(funnel));
-        run.setFinishedAt(LocalDateTime.now());
-        run.setCostMs((int) (System.currentTimeMillis() - t0));
+        run.setFinishedAt(LocalDateTime.now(TradingCalendar.ZONE));
+        run.setCostMs((int) (System.currentTimeMillis() - started));
         runMapper.updateById(run);
-
-        return new Outcome(run.getId(), status, chosen, funnel, warnings);
     }
 
     /**
@@ -239,7 +250,7 @@ public class WaveRiderEngine {
      * 也是防止某个阈值悄悄变成死分支的手段（PRD AC-11 要求近 20 日触发次数可见）。
      */
     private List<CandidateStock> select(Long strategyId, LocalDate tradeDate, WaveRiderConfig cfg,
-                                        Long runId, Map<String, Integer> funnel, List<String> warnings) {
+                                        Long runId, Map<String, Integer> funnel, List<String> warnings, DailyRecord scoring) {
         List<MarketStock> pool = marketStockMapper.selectList(new LambdaQueryWrapper<MarketStock>()
                 .eq(MarketStock::getTradeDate, tradeDate)
                 .eq(MarketStock::getPool, MarketStock.POOL_LIMIT_UP));
@@ -284,7 +295,8 @@ public class WaveRiderEngine {
 
         // ---- 情绪温度 → 仓位系数（PRD §6/§17）。市场级变量，同日全部候选共享同一取值，
         // 所以在这儿算一次就够；它不进个股评分——§12.4.3：对「选哪只」没有区分度。
-        Double temperature = temperatureOf(tradeDate);
+        Double temperature = scoring == null || scoring.getTemperature() == null
+                ? null : scoring.getTemperature().doubleValue();
         Double tempScale = null;
         if (temperature == null) {
             warnings.add("NO_TEMPERATURE");
@@ -357,6 +369,8 @@ public class WaveRiderEngine {
         }
         final double maxPrice = cfg.getFilterMaxPrice();
         if (maxPrice > 0) {
+            out = keep(out, m -> m.getClosePrice() != null);
+            if (funnel != null) funnel.put("股价已知", out.size());
             out = keep(out, m -> priceWithinLimit(m, maxPrice));
             if (funnel != null) {
                 funnel.put("剔除高价", out.size());
@@ -365,17 +379,12 @@ public class WaveRiderEngine {
         return out;
     }
 
-    /**
-     * 股价上限那道闸的判定：判的是<strong>涨停池当日收盘价</strong>，小于等于上限才留。
-     *
-     * <p>两个不剔的边界都是有意为之：上限 {@code <=0} 表示这道闸关掉；
-     * 收盘价为 {@code null}（名义天梯行只有名称与板高）是「取不到」，不是「超过 25」。
-     */
+    /** 启用上限时，要求当日收盘价已知并且在上限以内。 */
     static boolean priceWithinLimit(MarketStock m, double maxPrice) {
         if (maxPrice <= 0) {
             return true;
         }
-        return m.getClosePrice() == null || m.getClosePrice().doubleValue() <= maxPrice;
+        return m.getClosePrice() != null && m.getClosePrice().doubleValue() <= maxPrice;
     }
 
     /**
@@ -401,10 +410,14 @@ public class WaveRiderEngine {
                                                   List<CandidateStock> mainRows,
                                                   Double temperature, Double tempScale,
                                                   Map<String, Integer> funnel, List<String> warnings) {
+        com.emotion.vo.FirstBoardScreenState screenState = screenService.state(tradeDate);
+        if (screenState != null && !"COMPLETE".equals(screenState.getStatus())) {
+            warnings.add("FIRST_BOARD_SCREEN_INCOMPLETE");
+        }
         List<FirstBoardScreen> screened = screenService.listPassed(tradeDate);
         funnel.put("首板(站上年线)", screened.size());
         if (screened.isEmpty()) {
-            warnings.add("NO_FIRST_BOARD_SCREEN");
+            if (screenState == null && screenService.list(tradeDate).isEmpty()) warnings.add("NO_FIRST_BOARD_SCREEN");
             return new ArrayList<>();
         }
         Map<String, String> conceptsByCode = new HashMap<>();
@@ -509,11 +522,43 @@ public class WaveRiderEngine {
      * 温度因此是全平台唯一的真值。去隔离之前同一天可以有多个复盘人各给一个温度
      * （2026-09-30：57.4 与 52.8 并存），跨档时会给出不同系数——现在那种分歧从表结构上就不存在了。
      */
-    private Double temperatureOf(LocalDate tradeDate) {
-        DailyRecord rec = dailyRecordMapper.selectOne(new LambdaQueryWrapper<DailyRecord>()
+    private DailyRecord scoringOf(LocalDate tradeDate) {
+        return dailyRecordMapper.selectOne(new LambdaQueryWrapper<DailyRecord>()
                 .eq(DailyRecord::getTradeDate, tradeDate));
-        BigDecimal t = rec == null ? null : rec.getTemperature();
-        return t == null ? null : t.doubleValue();
+    }
+
+    /** 补齐首次发布时缺温度的仓位，保留该批次已有建议和候选顺序。 */
+    public int refreshMissingPositions(LocalDate date) {
+        DailyRecord scoring = scoringOf(date);
+        if (scoring == null || scoring.getTemperature() == null) return 0;
+        List<StrategyRun> runs = runMapper.selectList(new LambdaQueryWrapper<StrategyRun>()
+                .eq(StrategyRun::getTradeDate, date).eq(StrategyRun::getDryRun, 0)
+                .in(StrategyRun::getStatus, StrategyRun.STATUS_SUCCESS, StrategyRun.STATUS_EMPTY)
+                .orderByDesc(StrategyRun::getId));
+        Set<Long> visited = new HashSet<>();
+        int updated = 0;
+        for (StrategyRun run : runs) {
+            if (!visited.add(run.getStrategyId()) || !StrategyRun.STATUS_SUCCESS.equals(run.getStatus())) continue;
+            WaveRiderConfig cfg = configService.configOfVersion(run.getVersionId());
+            double scale = cfg.temperatureScale(scoring.getTemperature().doubleValue());
+            List<CandidateStock> rows = candidateMapper.selectList(new LambdaQueryWrapper<CandidateStock>()
+                    .eq(CandidateStock::getRunId, run.getId())
+                    .isNull(CandidateStock::getSuggestPosition).isNotNull(CandidateStock::getPositionBase));
+            for (CandidateStock row : rows) {
+                BigDecimal amount = positionAmount(row.getPositionBase(), scale, cfg.getMaxPositionPerStock());
+                updated += candidateMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<CandidateStock>()
+                        .eq(CandidateStock::getId, row.getId()).isNull(CandidateStock::getSuggestPosition)
+                        .set(CandidateStock::getSuggestPosition, amount)
+                        .set(CandidateStock::getPositionTemperature, scoring.getTemperature())
+                        .set(CandidateStock::getPositionScoreVersion, scoring.getScoreModelVersion())
+                        .set(CandidateStock::getPositionEvaluatedAt, LocalDateTime.now(TradingCalendar.ZONE)));
+            }
+        }
+        return updated;
+    }
+
+    private static BigDecimal positionAmount(BigDecimal base, double scale, double cap) {
+        return BigDecimal.valueOf(Math.min(base.doubleValue() * scale, cap)).setScale(4, RoundingMode.HALF_UP);
     }
 
     /**
@@ -643,23 +688,17 @@ public class WaveRiderEngine {
         double positionMax = positionDenom == null ? maxScore : positionDenom;
         for (int i = 0; i < rows.size(); i++) {
             CandidateStock c = rows.get(i);
-            if (tempScale == null) {
-                // 当日没有情绪温度记录：仓位置空，不按 0 处理（PRD §13 的 NO_TEMPERATURE 分支）。
-                // 行本身照常产出——温度只是仓位的调节项，不是候选池的前置条件。
-                continue;
-            }
             double ratio = positionMax > 0 ? scores.get(i) / positionMax : 1.0;
             if (ratio <= 0) {
                 // 分数为负说明风险扣分吃掉了全部加成，给个地板而不是 0——
                 // 仓位 0 在界面上和「没选中」长得一样，容易误读。
                 ratio = 0.1;
             }
-            double w = cfg.getMaxPositionPerStock() * ratio * tempScale;
-            if (c.getRiskFlag() != null) {
-                w = w * 0.5;
+            double base = cfg.getMaxPositionPerStock() * ratio * (c.getRiskFlag() == null ? 1 : 0.5);
+            c.setPositionBase(BigDecimal.valueOf(base).setScale(8, RoundingMode.HALF_UP));
+            if (tempScale != null) {
+                c.setSuggestPosition(positionAmount(c.getPositionBase(), tempScale, cfg.getMaxPositionPerStock()));
             }
-            c.setSuggestPosition(BigDecimal.valueOf(Math.min(w, cfg.getMaxPositionPerStock()))
-                    .setScale(4, RoundingMode.HALF_UP));
         }
 
         // 展示顺序由 sort_by 决定，并列时一律比连板数降序
@@ -923,7 +962,7 @@ public class WaveRiderEngine {
      */
     public int backfillAround(Long strategyId, LocalDate tradeDate) {
         int n = 0;
-        LocalDate prev = marketStockMapper.prevDetailDate(tradeDate);
+        LocalDate prev = calendar.previous(tradeDate);
         for (LocalDate d : new LocalDate[]{prev, tradeDate}) {
             if (d == null) {
                 continue;
@@ -952,14 +991,13 @@ public class WaveRiderEngine {
      *
      * @return 补写的行数
      */
-    @Transactional
     public int backfillT1(Long strategyId, LocalDate tradeDate) {
         List<CandidateStock> cands = candidateMapper.listOfDay(strategyId, tradeDate);
         if (cands.isEmpty()) {
             return 0;
         }
-        LocalDate t1Date = marketStockMapper.nextDetailDate(tradeDate);
-        if (t1Date == null) {
+        LocalDate t1Date = verificationDate(tradeDate);
+        if (!hasPoolData(t1Date)) {
             return 0;
         }
         Map<String, MarketStock> nextPool = new HashMap<>();
@@ -1003,18 +1041,11 @@ public class WaveRiderEngine {
             return false;
         }
 
-        CandidateT1 row = t1Mapper.selectOne(new LambdaQueryWrapper<CandidateT1>()
-                .eq(CandidateT1::getStrategyId, strategyId)
-                .eq(CandidateT1::getTradeDate, tradeDate)
-                .eq(CandidateT1::getCode, c.getCode())
-                .last("LIMIT 1"));
-        boolean isNew = row == null;
-        if (isNew) {
-            row = new CandidateT1();
-            row.setStrategyId(strategyId);
-            row.setTradeDate(tradeDate);
-            row.setCode(c.getCode());
-        }
+        CandidateT1 row = new CandidateT1();
+        row.setStrategyId(strategyId);
+        row.setRunId(c.getRunId());
+        row.setTradeDate(tradeDate);
+        row.setCode(c.getCode());
         row.setBoard(c.getBoard());
         row.setT1Date(t1Date);
         row.setT1Open(openT1);
@@ -1032,11 +1063,7 @@ public class WaveRiderEngine {
             row.setPromoted(0);
         }
         row.setUpdatedAt(LocalDateTime.now());
-        if (isNew) {
-            t1Mapper.insert(row);
-        } else {
-            t1Mapper.updateById(row);
-        }
+        t1Mapper.upsert(row);
         return true;
     }
 

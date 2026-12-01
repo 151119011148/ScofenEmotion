@@ -238,6 +238,10 @@ public class DailyRecord {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String compareNote;
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String scoreDetailJson;
+    private String scoreModelVersion;
+    private LocalDateTime scoredAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

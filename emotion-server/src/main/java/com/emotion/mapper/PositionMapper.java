@@ -7,8 +7,13 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
 import java.util.List;
+import java.util.Collection;
+import java.time.LocalDate;
 
 public interface PositionMapper extends BaseMapper<Position> {
+
+    @Select("SELECT id FROM t_user WHERE id = #{id} FOR UPDATE")
+    Long lockOwner(@Param("id") Long userId);
 
     /**
      * 一天一般一两行，但仍走多行 VALUES：导入一次要写四张表，逐条往返没必要。
@@ -29,6 +34,15 @@ public interface PositionMapper extends BaseMapper<Position> {
             + "#{r.executed},#{r.actualAction},#{r.sellPrice},#{r.sellQty})"
             + "</foreach></script>")
     int insertBatch(@Param("rows") List<Position> rows);
+
+    @Select("<script>SELECT p.stock_code,p.cost_price FROM t_position p "
+            + "WHERE p.user_id=#{userId} AND p.trade_date &lt; #{date} AND p.cost_price IS NOT NULL "
+            + "AND p.stock_code IN <foreach collection='codes' item='code' open='(' close=')' separator=','>#{code}</foreach> "
+            + "AND NOT EXISTS(SELECT 1 FROM t_position q WHERE q.user_id=p.user_id AND q.stock_code=p.stock_code "
+            + "AND q.status='今日清仓' AND q.trade_date &gt;= p.trade_date AND q.trade_date &lt; #{date}) "
+            + "ORDER BY p.trade_date DESC,p.id DESC</script>")
+    List<Position> priorCosts(@Param("userId") Long userId, @Param("date") LocalDate date,
+                              @Param("codes") Collection<String> codes);
 
     /**
      * 最后一个记账日里状态仍为「持仓中」的标的，供盘前任务定名单。

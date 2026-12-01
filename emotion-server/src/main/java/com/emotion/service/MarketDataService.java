@@ -616,9 +616,10 @@ public class MarketDataService {
                               PoolResult broken, MarketMetrics.BigLoss bigLoss) {
         try {
             int written = stockPoolWriter.replaceForDate(snap.requestedDate, limitUp, limitDown, broken,
-                    bigLoss == null ? Collections.<PoolRow>emptyList() : bigLoss.getRows());
+                    bigLoss == null ? Collections.<PoolRow>emptyList() : bigLoss.getRows(),
+                    !snap.live && snap.snapshotDate != null);
             if (written < 0) {
-                snap.warnings.add("盘面个股明细未更新：三个池没有全部取到，保留了上一次的明细");
+                snap.warnings.add("盘面个股明细未更新：池子缺失、截断或仍在盘中，保留了上一次的明细");
             } else {
                 snap.notes.add("盘面个股明细已入库 " + written + " 行（连板梯队/大面/跌停名单可在仪表盘 hover 查看）");
             }
@@ -946,7 +947,7 @@ public class MarketDataService {
             return false;
         }
         if (!beforeClose()) {
-            return false;
+            return snap.live;
         }
         return System.currentTimeMillis() - snap.computedAt > intradayTtlMs;
     }

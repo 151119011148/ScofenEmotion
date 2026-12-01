@@ -11,15 +11,20 @@ server:
   forward-headers-strategy: native
 
 spring:
+  quartz:
+    auto-startup: true
   flyway:
     # 线上库只允许向前迁移，清库动作永远关着（继承值，这里显式再钉一次防误改）
     clean-disabled: true
+
+scheduler:
+  enabled: true
 
 mybatis-plus:
   configuration:
     # StdOutImpl 会把每条 SQL 打到 stdout；systemd 下 stdout 直连 journald，
     # 线上行情刷新一天能刷出几百 MB 日志。生产关掉。
-    log-impl: org.apache.ibatis.logging.nolog.NoLoggingImpl
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
 
 logging:
   level:

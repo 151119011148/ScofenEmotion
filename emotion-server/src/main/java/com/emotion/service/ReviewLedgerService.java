@@ -2,6 +2,11 @@ package com.emotion.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.emotion.dto.PositionRequest;
+import com.emotion.dto.PositionMoveRequest;
+import com.emotion.exception.BizException;
+import com.emotion.vo.PositionEditorVO;
+import org.springframework.beans.BeanUtils;
+import org.springframework.transaction.annotation.Transactional;
 import com.emotion.dto.PredictionRequest;
 import com.emotion.entity.Position;
 import com.emotion.entity.Prediction;
@@ -15,6 +20,8 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.LinkedHashMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -150,6 +157,85 @@ public class ReviewLedgerService {
         return positionStore.replaceForDate(userId, date, out);
     }
 
+    public PositionEditorVO positionEditor(Long userId, LocalDate date) {
+        List<Position> rows = positionStore.read(userId, date);
+        String revision = PositionStore.revision(rows);
+        backfill(rows);
+        deriveRealized(userId, rows);
+        return new PositionEditorVO(rows, revision);
+    }
+
+    @Transactional
+    public PositionEditorVO replacePositionEditor(Long userId, LocalDate date,
+                                                   List<PositionRequest> rows, String revision) {
+        positionStore.lockOwner(userId);
+        List<Position> previous = positionStore.checkedRows(userId, date, revision);
+        savePositions(userId, date, rows);
+        return new PositionEditorVO(previous, PositionStore.revision(positionStore.read(userId, date)));
+    }
+
+    @Transactional
+    public int recordExits(Long userId, PositionMoveRequest req) {
+        LocalDate source = req.getSourceDate();
+        LocalDate sell = req.getSellDate();
+        if (source == null || sell == null || sell.isBefore(source)
+                || sell.isAfter(LocalDate.now(ZoneId.of("Asia/Shanghai")))
+                || req.getExits() == null || req.getExits().isEmpty()) {
+            throw new BizException("请核对持仓日期、卖出日期和清仓行");
+        }
+        positionStore.lockOwner(userId);
+        List<Position> sourceRows = positionStore.checkedRows(userId, source, req.getSourceRevision());
+        Map<String, PositionRequest> target = new LinkedHashMap<>();
+        List<Position> existing = source.equals(sell) ? sourceRows : positionStore.read(userId, sell);
+        for (Position row : existing) {
+            target.put(row.getStockCode(), requestFrom(row));
+        }
+        Map<String, Position> sourceByCode = new HashMap<>();
+        for (Position row : sourceRows) {
+            sourceByCode.put(row.getStockCode(), row);
+        }
+        Set<String> moved = new HashSet<>();
+        for (PositionRequest exit : req.getExits()) {
+            String code = exit == null ? null : exit.getStockCode();
+            Position old = sourceByCode.get(code);
+            if (old == null || "今日清仓".equals(old.getStatus()) || !moved.add(code)) {
+                throw new BizException("清仓标的在原快照中无有效持仓或重复");
+            }
+            PositionRequest row = target.get(code);
+            if (row == null) {
+                row = requestFrom(old);
+                row.setExecuted(0);
+                row.setActualAction(null);
+                row.setNextDayPlan(null);
+                row.setPlanOpen(null);
+                row.setPlanBreak(null);
+                row.setPlanLow(null);
+                row.setPlanFall(null);
+            }
+            if (exit.getSellQty() != null && row.getQuantity() != null && row.getQuantity() > 0
+                    && exit.getSellQty() < row.getQuantity()) {
+                throw new BizException("清仓卖出量须等于持仓股数，减仓请保留持仓状态");
+            }
+            row.setStatus("今日清仓");
+            row.setSellPrice(exit.getSellPrice());
+            row.setSellQty(exit.getSellQty());
+            if (exit.getDelayDays() != null) row.setDelayDays(exit.getDelayDays());
+            if (exit.getDisciplineScore() != null) row.setDisciplineScore(exit.getDisciplineScore());
+            if (exit.getDiscipline() != null) row.setDiscipline(exit.getDiscipline());
+            target.put(code, row);
+        }
+        if (!source.equals(sell) && req.getSourceRows() != null) {
+            savePositions(userId, source, req.getSourceRows());
+        }
+        return savePositions(userId, sell, new ArrayList<>(target.values()));
+    }
+
+    private static PositionRequest requestFrom(Position row) {
+        PositionRequest out = new PositionRequest();
+        BeanUtils.copyProperties(row, out);
+        return out;
+    }
+
     /** 读取某日持仓台账（含三段式扩展列 + 次日决策分档/外溢列），日期切换时前端回填编辑表。 */
     public List<Position> readPositions(Long userId, LocalDate date) {
         List<Position> rows = positionStore.read(userId, date);
@@ -272,7 +358,6 @@ public class ReviewLedgerService {
     }
 
     /** 单日取数时按标的查「上一快照成本」的次数上限——超出就只认本行成本，避免 N+1 拖垮接口。 */
-    private static final int BASIS_LOOKUPS = 20;
 
     /**
      * 读取期派生 {@code basisCost} / {@code realizedPct}，两个字段都不落库。
@@ -292,25 +377,28 @@ public class ReviewLedgerService {
             return;
         }
         Map<String, BigDecimal> lastCost = new HashMap<>();
-        int lookups = 0;
+        Map<LocalDate, Set<String>> lookups = new HashMap<>();
+        Set<String> seenCostOrClose = new HashSet<>();
         for (Position p : rows) {
-            if (p.getCostPrice() != null) {
-                lastCost.put(p.getStockCode(), p.getCostPrice());
+            String code = p.getStockCode();
+            if (p.getCostPrice() != null) seenCostOrClose.add(code);
+            if (p.getSellPrice() != null && seenCostOrClose.add(code)) {
+                lookups.computeIfAbsent(p.getTradeDate(), date -> new HashSet<>()).add(code);
             }
-            if (p.getSellPrice() == null) {
-                continue;
+            if ("今日清仓".equals(p.getStatus())) seenCostOrClose.add(code);
+        }
+        for (Map.Entry<LocalDate, Set<String>> e : lookups.entrySet()) {
+            lastCost.putAll(positionStore.previousCosts(userId, e.getKey(), e.getValue()));
+        }
+        for (Position p : rows) {
+            String code = p.getStockCode();
+            if (p.getCostPrice() != null) lastCost.put(code, p.getCostPrice());
+            if (p.getSellPrice() != null) {
+                BigDecimal basis = lastCost.get(code);
+                p.setBasisCost(basis);
+                p.setRealizedPct(realizedPctOf(basis, p.getSellPrice()));
             }
-            BigDecimal basis = p.getCostPrice() != null ? p.getCostPrice() : lastCost.get(p.getStockCode());
-            if (basis == null && lookups < BASIS_LOOKUPS) {
-                lookups++;
-                Position prior = positionStore.lastWithCostBefore(userId, p.getStockCode(), p.getTradeDate());
-                if (prior != null && prior.getCostPrice() != null) {
-                    basis = prior.getCostPrice();
-                    lastCost.put(p.getStockCode(), basis);
-                }
-            }
-            p.setBasisCost(basis);
-            p.setRealizedPct(realizedPctOf(basis, p.getSellPrice()));
+            if ("今日清仓".equals(p.getStatus())) lastCost.remove(code);
         }
     }
 
@@ -326,7 +414,12 @@ public class ReviewLedgerService {
 
     /** 标记某持仓已执行，闭环：回填真实动作，executed 置 1。 */
     public boolean markPositionExecuted(Long userId, Long positionId, String actualAction) {
-        return positionStore.markExecuted(userId, positionId, emptyToNull(actualAction));
+        String action = emptyToNull(actualAction);
+        if (action == null) throw new BizException("请填写实际动作");
+        if (!positionStore.markExecuted(userId, positionId, action)) {
+            throw new BizException("台账已被更新，请刷新后再裁决");
+        }
+        return true;
     }
 
     /**

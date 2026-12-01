@@ -4,6 +4,11 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.emotion.entity.FirstBoardScreen;
 import com.emotion.entity.MarketStock;
 import com.emotion.entity.StockConcept;
+import com.emotion.entity.Stock;
+import com.emotion.mapper.StockMapper;
+import com.emotion.vo.FirstBoardScreenState;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import com.emotion.exception.BizException;
 import com.emotion.mapper.FirstBoardScreenMapper;
 import com.emotion.mapper.MarketStockMapper;
@@ -72,6 +77,8 @@ public class FirstBoardScreenService {
     private final DailyBarService dailyBarService;
     private final IndustryClassifyService industryClassify;
     private final ExecutorService executor;
+    private final StockMapper stockMapper;
+    private final TransactionTemplate transaction;
 
     /** 同一时刻只放一个区间回补在跑。见 {@link #startBackfill}。 */
     private final AtomicBoolean backfilling = new AtomicBoolean(false);
@@ -81,13 +88,16 @@ public class FirstBoardScreenService {
                                    FirstBoardScreenMapper screenMapper,
                                    DailyBarService dailyBarService,
                                    IndustryClassifyService industryClassify,
-                                   @Qualifier("marketExecutor") ExecutorService executor) {
+                                   @Qualifier("marketOrchestrator") ExecutorService executor,
+                                   StockMapper stockMapper, PlatformTransactionManager txManager) {
         this.marketStockMapper = marketStockMapper;
         this.stockConceptMapper = stockConceptMapper;
         this.screenMapper = screenMapper;
         this.dailyBarService = dailyBarService;
         this.industryClassify = industryClassify;
         this.executor = executor;
+        this.stockMapper = stockMapper;
+        this.transaction = new TransactionTemplate(txManager);
     }
 
     /**
@@ -95,9 +105,15 @@ public class FirstBoardScreenService {
      * 清掉旧行会被界面读成「今天判定过、一只都没过」，那是假答案。
      */
     public List<FirstBoardScreen> screen(LocalDate date) {
+        Integer pool = marketStockMapper.poolBatchStatus(date);
+        boolean historical = date.isBefore(LocalDate.now(TradingCalendar.ZONE));
+        if (!Integer.valueOf(1).equals(pool) && !(pool == null && historical && marketStockMapper.hasLegacyQuoteRows(date))) {
+            screenMapper.mark(date, "WAITING_POOLS", 0, 0, false);
+            return list(date);
+        }
         List<MarketStock> zt = listPool(date, MarketStock.POOL_LIMIT_UP);
         if (zt.isEmpty()) {
-            log.info("{} 涨停池无明细，首板筛选不写（保留旧行）", date);
+            replace(date, Collections.emptyList());
             return new ArrayList<>();
         }
 
@@ -119,11 +135,12 @@ public class FirstBoardScreenService {
         }
         if (firsts.isEmpty() && ladder.isEmpty()) {
             log.info("{} 涨停池只有名义天梯行，首板筛选不写（保留旧行）", date);
-            return new ArrayList<>();
+            screenMapper.mark(date, "WAITING_POOLS", 0, 0, false);
+            return list(date);
         }
         if (firsts.isEmpty()) {
             // 当天有真实涨停明细但一只首板都没有：判定确实是「空」，把旧行清掉不留假名单
-            screenMapper.deleteByDate(date);
+            replace(date, Collections.emptyList());
             return new ArrayList<>();
         }
 
@@ -146,19 +163,45 @@ public class FirstBoardScreenService {
         // 那种日子「与最高板同题材」这句话没有对象，谁也不该拿档②。
         Set<String> topBoardConcepts = topBoardConcepts(ladder, conceptsByCode);
 
+        Map<String, LocalDate> listings = new HashMap<>();
+        for (Stock stock : stockMapper.selectList(new LambdaQueryWrapper<Stock>().in(Stock::getCode, codes))) {
+            listings.put(stock.getCode(), stock.getListedAt());
+        }
         List<FirstBoardScreen> rows = new ArrayList<>();
+        int missing = 0;
+        int mismatch = 0;
         for (MarketStock m : firsts) {
             List<String> own = conceptsByCode.getOrDefault(m.getCode(), Collections.emptyList());
-            // 判据只剩年线，所以每只首板都要这一段一年日 K——原来靠题材闸先筛掉一批的省法没了
             Series series = closesThrough(m.getCode(), date);
-            List<BigDecimal> prior = series.prior;
             if (fqBaseMismatch(m.getClosePrice(), series.closeOnDay)) {
-                log.warn("{} {} 复权底对不上：日 K 当日收盘 {}、池内收盘 {}（那之后除过权），不判年线",
-                        date, m.getCode(), series.closeOnDay, m.getClosePrice());
-                prior = null;
+                mismatch++;
+                continue;
             }
-            rows.add(evaluate(m, own, ladderConcepts, topBoardConcepts, prior));
+            LocalDate listed = listings.get(m.getCode());
+            boolean tooNew = listed != null && listed.plusDays(300).isAfter(date)
+                    && !listed.isAfter(date) && !series.prior.isEmpty();
+            if ((historical && series.closeOnDay == null)
+                    || (series.prior.size() < ANNUAL_LINE_BARS - 1 && !tooNew)) {
+                missing++;
+                continue;
+            }
+            rows.add(evaluate(m, own, ladderConcepts, topBoardConcepts, series.prior));
         }
+        if (missing > 0 || mismatch > 0) {
+            final int missingCount = missing;
+            final int mismatchCount = mismatch;
+            transaction.executeWithoutResult(tx -> {
+                screenMapper.mark(date, "INCOMPLETE", missingCount, mismatchCount, false);
+                FirstBoardScreenState state = state(date);
+                List<FirstBoardScreen> previous = list(date);
+                if (state.getPublishedAt() == null && previous.isEmpty() && !rows.isEmpty()) {
+                    screenMapper.insertBatch(rows);
+                }
+            });
+            log.warn("{} 首板筛选输入未齐：日线缺失 {}，复权基准不符 {}", date, missing, mismatch);
+            return list(date);
+        }
+
         rows.sort(Comparator.comparing(FirstBoardScreen::getPassed).reversed()
                 .thenComparing(r -> r.getThemeTier() == null ? Integer.MAX_VALUE : r.getThemeTier())
                 .thenComparing(FirstBoardScreen::getCode));
@@ -201,7 +244,8 @@ public class FirstBoardScreenService {
             backfilling.set(false);
             return dates;
         }
-        executor.submit(() -> {
+        try {
+            executor.submit(() -> {
             try {
                 int done = 0;
                 for (LocalDate d : dates) {
@@ -210,6 +254,7 @@ public class FirstBoardScreenService {
                         log.info("首板回补 {}/{} {}：判 {} 只，通过 {} 只",
                                 ++done, dates.size(), d, rows.size(), countPassed(rows));
                     } catch (RuntimeException e) {
+                        screenMapper.mark(d, "FAILED", 0, 0, false);
                         log.warn("首板回补 {} 失败：{}", d, e.toString());
                     }
                 }
@@ -217,7 +262,11 @@ public class FirstBoardScreenService {
             } finally {
                 backfilling.set(false);
             }
-        });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            backfilling.set(false);
+            throw new BizException("行情任务繁忙，请稍后重试");
+        }
         return dates;
     }
 
@@ -459,9 +508,20 @@ public class FirstBoardScreenService {
 
     /** 整日替换：先删当天再整批插。与候选池同一做法（同一天重跑判定，行数不该累积）。 */
     private void replace(LocalDate date, List<FirstBoardScreen> rows) {
-        screenMapper.deleteByDate(date);
-        if (!rows.isEmpty()) {
-            screenMapper.insertBatch(rows);
-        }
+        transaction.executeWithoutResult(tx -> {
+            screenMapper.mark(date, "COMPLETE", 0, 0, true);
+            screenMapper.deleteByDate(date);
+            if (!rows.isEmpty()) screenMapper.insertBatch(rows);
+        });
     }
+
+    public FirstBoardScreenState state(LocalDate date) {
+        List<FirstBoardScreenState> rows = states(date, date);
+        return rows == null || rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public List<FirstBoardScreenState> states(LocalDate from, LocalDate to) {
+        return screenMapper.states(from, to);
+    }
+
 }

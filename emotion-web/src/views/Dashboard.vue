@@ -81,6 +81,7 @@
     </div>
 
     <!-- 五维生态卡：曲线下方整排排布（维度序 1..5：大盘/日内核心/连板/首板/高位） -->
+    <p v-if="scoring.detail?.preview && headRecord?.temperature != null" class="muted">该日缺少评分分解留档，子项为当前规则预览。</p>
     <IndicatorCards :record="headRecord" />
 
     <div class="bottom-row" :class="{ solo: !$canRule }">
@@ -197,10 +198,14 @@ const currentLabel = computed(() => {
   return seqOnly(currentStage.value, label)
 })
 
+let headRequest = 0
+
 async function loadHead() {
+  const request = ++headRequest
   loadError.value = ''
   try {
     const res = await recordApi.getToday()
+    if (request !== headRequest) return
     if (res.data) {
       headRecord.value = res.data
       return
@@ -210,10 +215,12 @@ async function loadHead() {
   // 不回落的话这一整块全是 "--"，而下面的建议卡片（后端自带回落）却有内容，页面自相矛盾。
   try {
     const res = await recordApi.getLatest(1)
+    if (request !== headRequest) return
     headRecord.value = (res.data && res.data[0]) || null
   } catch (e) {
     // 红条会自己闪没，所以把原因留在页面上：库里少列（schema 没跟上）和"确实还没录"
     // 长得一模一样——都是一屏"暂无数据"，但只有前者需要你去跑迁移。
+    if (request !== headRequest) return
     headRecord.value = null
     loadError.value = e?.message || '记录读取失败'
   }
@@ -315,11 +322,14 @@ async function loadExecuted() {
 
 /** 点击曲线点：整页切到那天（页头温度、五维卡、阶段定位都跟着换）。 */
 async function loadByDate(date) {
+  const request = ++headRequest
   loadError.value = ''
   try {
     const res = await recordApi.getByDate(date)
+    if (request !== headRequest) return
     headRecord.value = res.data || null
   } catch (e) {
+    if (request !== headRequest) return
     headRecord.value = null
     loadError.value = e?.message || '该日记录读取失败'
   }

@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.emotion.entity.CandidateStock;
 import com.emotion.entity.CandidateT1;
+import com.emotion.entity.StrategyRun;
+import com.emotion.mapper.StrategyRunMapper;
 import com.emotion.mapper.CandidateStockMapper;
 import com.emotion.mapper.CandidateT1Mapper;
 import com.emotion.waverider.WaveRiderConfig;
@@ -14,6 +16,9 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,37 +52,63 @@ public class WaveRiderReviewService {
     private final CandidateStockMapper candidateMapper;
     private final CandidateT1Mapper t1Mapper;
     private final WaveRiderConfigService configService;
+    private final StrategyRunMapper runMapper;
+    private final TradingCalendar calendar;
 
     public WaveRiderReviewService(CandidateStockMapper candidateMapper,
                                   CandidateT1Mapper t1Mapper,
-                                  WaveRiderConfigService configService) {
+                                  WaveRiderConfigService configService,
+                                  StrategyRunMapper runMapper, TradingCalendar calendar) {
         this.candidateMapper = candidateMapper;
         this.t1Mapper = t1Mapper;
         this.configService = configService;
+        this.runMapper = runMapper;
+        this.calendar = calendar;
+    }
+
+    public List<CandidateT1> verified(List<CandidateStock> candidates) {
+        List<CandidateT1> output = new ArrayList<>();
+        if (candidates.isEmpty()) return output;
+        Set<Long> runs = new HashSet<>();
+        Set<String> candidateKeys = new HashSet<>();
+        for (CandidateStock c : candidates) {
+            runs.add(c.getRunId());
+            candidateKeys.add(c.getRunId() + "|" + c.getCode());
+        }
+        Map<LocalDate, LocalDate> validationDates = new HashMap<>();
+        for (CandidateT1 row : t1Mapper.selectList(new LambdaQueryWrapper<CandidateT1>()
+                .in(CandidateT1::getRunId, runs).orderByAsc(CandidateT1::getTradeDate))) {
+            if (candidateKeys.contains(key(row)) && row.getT1ChangePct() != null
+                    && validationDates.computeIfAbsent(row.getTradeDate(), calendar::next).equals(row.getT1Date())) {
+                output.add(row);
+            }
+        }
+        return output;
+    }
+
+    private static String key(CandidateT1 row) {
+        return row.getRunId() + "|" + row.getCode();
     }
 
     public Map<String, Object> review(Long strategyId, LocalDate from, LocalDate to) {
-        WaveRiderConfig cfg = configService.currentConfig(strategyId);
-        List<CandidateT1> rows = t1Mapper.selectList(new LambdaQueryWrapper<CandidateT1>()
-                .eq(CandidateT1::getStrategyId, strategyId)
-                .ge(CandidateT1::getTradeDate, from)
-                .le(CandidateT1::getTradeDate, to)
-                .orderByAsc(CandidateT1::getTradeDate));
-
-        // 按 (date, code) 找候选行，为了拿原则/节点/风险标记做分组
-        List<CandidateStock> cands = candidateMapper.selectList(new LambdaQueryWrapper<CandidateStock>()
-                .eq(CandidateStock::getStrategyId, strategyId)
-                .ge(CandidateStock::getTradeDate, from)
-                .le(CandidateStock::getTradeDate, to));
+        if (from.isAfter(to) || from.plusYears(3).isBefore(to)) {
+            throw new IllegalArgumentException("复盘区间须为正向且不超过三年");
+        }
+        List<CandidateStock> cands = candidateMapper.publishedBetween(strategyId, from, to);
+        List<CandidateT1> usable = verified(cands);
         Map<String, CandidateStock> candIndex = new LinkedHashMap<>();
+        Set<Long> runIds = new HashSet<>();
         for (CandidateStock c : cands) {
-            candIndex.put(c.getTradeDate() + "|" + c.getCode(), c);
+            candIndex.put(c.getRunId() + "|" + c.getCode(), c);
+            runIds.add(c.getRunId());
         }
 
-        List<CandidateT1> usable = new ArrayList<>();
-        for (CandidateT1 r : rows) {
-            if (r.getT1ChangePct() != null) {
-                usable.add(r);
+        Map<Long, Double> thresholdByRun = new HashMap<>();
+        Map<Long, WaveRiderConfig> configs = new HashMap<>();
+        if (!runIds.isEmpty()) {
+            for (StrategyRun run : runMapper.selectBatchIds(runIds)) {
+                WaveRiderConfig cfg = configs.computeIfAbsent(run.getVersionId(), configService::configOfVersion);
+                thresholdByRun.put(run.getId(), cfg.getEntryGapMax());
             }
         }
 
@@ -86,12 +117,9 @@ public class WaveRiderReviewService {
         out.put("to", to);
         out.put("candidateCount", cands.size());
         out.put("verifiedCount", usable.size());
-        out.put("entryGapMax", cfg.getEntryGapMax());
-        out.put("entryPriceBasis", cfg.getEntryPriceBasis());
-
         out.put("overall", stats(usable));
-        out.put("buyable", stats(filterByGap(usable, cfg.getEntryGapMax(), true)));
-        out.put("tooHighOpen", stats(filterByGap(usable, cfg.getEntryGapMax(), false)));
+        out.put("buyable", stats(filterByGap(usable, thresholdByRun, true)));
+        out.put("tooHighOpen", stats(filterByGap(usable, thresholdByRun, false)));
         out.put("gapBuckets", gapBuckets(usable));
         out.put("bySealBucket", sealBuckets(usable, candIndex));
         out.put("byPrinciple", groupBy(usable, candIndex, true));
@@ -112,6 +140,7 @@ public class WaveRiderReviewService {
         double sumGap = 0;
         int gapN = 0;
         int winA = 0;
+        int validB = 0;
         int winB = 0;
         int lossB = 0;
         double sumWinB = 0;
@@ -131,6 +160,7 @@ public class WaveRiderReviewService {
             }
             Double b = bPct(r);
             if (b != null) {
+                validB++;
                 sumB += b;
                 if (b > 0) {
                     winB++;
@@ -144,8 +174,9 @@ public class WaveRiderReviewService {
         m.put("promoteRate", pct2(promoted * 100.0 / rows.size()));
         m.put("avgChangeA", pct2(sumA / rows.size()));
         m.put("winRateA", pct2(winA * 100.0 / rows.size()));
-        m.put("avgChangeB", pct2(sumB / rows.size()));
-        m.put("winRateB", pct2(winB * 100.0 / rows.size()));
+        m.put("nB", validB);
+        m.put("avgChangeB", validB == 0 ? null : pct2(sumB / validB));
+        m.put("winRateB", validB == 0 ? null : pct2(winB * 100.0 / validB));
         m.put("avgGap", gapN == 0 ? null : pct2(sumGap / gapN));
         // 盈亏比 = 盈利样本平均涨幅 ÷ 亏损样本平均跌幅的绝对值
         m.put("profitLossRatio", lossB == 0 || sumLossB == 0
@@ -192,7 +223,7 @@ public class WaveRiderReviewService {
 
     /** 封单比存在候选行的 filterDetailJson 里；取不到就是 null，不猜。 */
     private Double sealRatioOf(CandidateT1 r, Map<String, CandidateStock> index) {
-        CandidateStock c = index.get(r.getTradeDate() + "|" + r.getCode());
+        CandidateStock c = index.get(key(r));
         if (c == null || c.getFilterDetailJson() == null) {
             return null;
         }
@@ -204,12 +235,11 @@ public class WaveRiderReviewService {
         }
     }
 
-    private List<CandidateT1> filterByGap(List<CandidateT1> rows, double max, boolean within) {
+    private List<CandidateT1> filterByGap(List<CandidateT1> rows, Map<Long, Double> thresholds, boolean within) {
         List<CandidateT1> out = new ArrayList<>();
         for (CandidateT1 r : rows) {
-            if (r.getGapPct() == null) {
-                continue;
-            }
+            Double max = thresholds.get(r.getRunId());
+            if (r.getGapPct() == null || max == null) continue;
             double g = r.getGapPct().doubleValue() / 100.0;
             if (within ? g <= max : g > max) {
                 out.add(r);
@@ -247,7 +277,7 @@ public class WaveRiderReviewService {
                                         boolean byPrinciple) {
         Map<String, List<CandidateT1>> groups = new LinkedHashMap<>();
         for (CandidateT1 r : rows) {
-            CandidateStock c = index.get(r.getTradeDate() + "|" + r.getCode());
+            CandidateStock c = index.get(key(r));
             String key;
             if (c == null) {
                 key = "未关联";

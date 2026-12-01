@@ -29,6 +29,7 @@ public class CandidateT1 {
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long strategyId;
+    private Long runId;
     /** 候选产生日 D。 */
     private LocalDate tradeDate;
     private String code;

@@ -80,18 +80,18 @@ class ReviewImportWriterTest {
         ReviewImportWriter.applySingles(target, ReviewImportParser.parse(GOLDEN_NOTE, DAY),
                 Collections.<String, String>emptyMap());
 
-        assertEquals("液冷服务器", target.getMainTheme());
+        assertEquals("样例题材甲", target.getMainTheme());
         assertEquals(Integer.valueOf(1), target.getScoreTheme());
-        assertEquals("国芳集团", target.getLeadingStock());
+        assertEquals("样例标的甲", target.getLeadingStock());
         assertEquals("加速", target.getLeadingStockStatus());
         // 中军: 写了空 = 明确要求清掉，键没写的那些（比如轮动观察以外）才保持原样
         assertEquals("", target.getMidCapStock());
-        assertTrue(target.getRotationNote().startsWith("军工9/2"));
-        assertEquals(new BigDecimal("5"), target.getMyPositionPct());
-        assertEquals(Integer.valueOf(1846), target.getUpCount());
-        assertEquals(Integer.valueOf(3570), target.getDownCount());
+        assertTrue(target.getRotationNote().startsWith("样例观察"));
+        assertEquals(new BigDecimal("12"), target.getMyPositionPct());
+        assertEquals(Integer.valueOf(2050), target.getUpCount());
+        assertEquals(Integer.valueOf(3000), target.getDownCount());
         assertEquals(Integer.valueOf(44), target.getLimitUpCount());
-        assertTrue(target.getCompareNote().startsWith("手记 46涨停/17跌停"), target.getCompareNote());
+        assertTrue(target.getCompareNote().startsWith("手记 39涨停/15跌停"), target.getCompareNote());
     }
 
     @Test

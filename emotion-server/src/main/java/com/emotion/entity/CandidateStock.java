@@ -75,6 +75,11 @@ public class CandidateStock {
     private BigDecimal score;
     /** 建议仓位（小数）。单票上限由配置的 max_single_position 决定。 */
     private BigDecimal suggestPosition;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private BigDecimal positionBase;
+    private BigDecimal positionTemperature;
+    private String positionScoreVersion;
+    private LocalDateTime positionEvaluatedAt;
     private String riskFlag;
     /** 过滤器逐条判定明细，界面「点开追溯」看到的就是它。 */
     private String filterDetailJson;

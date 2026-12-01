@@ -129,6 +129,7 @@ public class PrdController {
         if (start.isAfter(end)) {
             throw new MarketDataException("回补区间反了：" + from + " 晚于 " + to);
         }
+        if (start.plusYears(3).isBefore(end)) throw new MarketDataException("一次回补最多三年");
         List<LocalDate> dates = firstBoardScreenService.startBackfill(start, end);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("from", start);
@@ -138,8 +139,18 @@ public class PrdController {
         out.put("lastDate", dates.isEmpty() ? null : dates.get(dates.size() - 1));
         out.put("message", dates.isEmpty()
                 ? "区间内没有可判的交易日：这些天涨停池没有当日行情明细，判不出也不写"
-                : "已提交，逐日判定在后端跑，进度看日志");
+                : "已提交，可查询逐日筛选状态");
         return ApiResponse.ok(out);
+    }
+
+    @GetMapping("/shouban/screen/status")
+    public ApiResponse<List<com.emotion.vo.FirstBoardScreenState>> screenStatus(@RequestParam String from,
+                                                                               @RequestParam String to) {
+        LocalDate start = requireDate(from), end = requireDate(to);
+        if (start.isAfter(end) || start.plusYears(3).isBefore(end)) {
+            throw new MarketDataException("回补状态区间须为正向且不超过三年");
+        }
+        return ApiResponse.ok(firstBoardScreenService.states(start, end));
     }
 
     private static LocalDate requireDate(String raw) {

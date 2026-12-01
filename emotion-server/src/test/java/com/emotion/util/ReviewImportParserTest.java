@@ -118,17 +118,17 @@ class ReviewImportParserTest {
         ReviewDoc doc = ReviewImportParser.parse(fixture(GOLDEN), TODAY);
 
         ReviewDoc.PositionRow hongbo = doc.getPositions().get(0);
-        assertEquals("002229", hongbo.getCode());
-        assertEquals("鸿博股份", hongbo.getName());
-        assertEquals(new BigDecimal("11.17"), hongbo.getCost());
-        assertEquals(new BigDecimal("12.12"), hongbo.getCurrent());
-        // +8.5 是手记值。成本现价反推出来是 +8.505…，你记的可能是含费后的数，别替他重算。
-        assertEquals(new BigDecimal("8.5"), hongbo.getFloatPct());
+        assertEquals("990001", hongbo.getCode());
+        assertEquals("样例标的甲", hongbo.getName());
+        assertEquals(new BigDecimal("14"), hongbo.getCost());
+        assertEquals(new BigDecimal("15.26"), hongbo.getCurrent());
+        // +8.9 是手记值。成本现价反推出来是 +9.0，你记的可能是含费后的数，别替他重算。
+        assertEquals(new BigDecimal("8.9"), hongbo.getFloatPct());
         assertEquals("未动", hongbo.getAction());
         assertEquals("竞价清仓", hongbo.getPlannedAction());
         assertEquals("违约", hongbo.getDiscipline());
 
-        assertEquals(new BigDecimal("-6.7"), doc.getPositions().get(1).getFloatPct());
+        assertEquals(new BigDecimal("-4.8"), doc.getPositions().get(1).getFloatPct());
     }
 
     @Test
@@ -172,22 +172,22 @@ class ReviewImportParserTest {
         ReviewDoc doc = ReviewImportParser.parse(fixture(GOLDEN), TODAY);
 
         ReviewDoc.PlanRow first = doc.getPlans().get(0);
-        assertEquals("弱修复延续", first.getName());
-        assertEquals(Integer.valueOf(25), first.getProb());
-        assertTrue(first.getCondition().startsWith("竞业达企稳"), first.getCondition());
-        assertTrue(first.getCondition().endsWith("成交≥1.9万亿"), first.getCondition());
+        assertEquals("样例修复延续", first.getName());
+        assertEquals(Integer.valueOf(30), first.getProb());
+        assertTrue(first.getCondition().startsWith("样例标的甲企稳"), first.getCondition());
+        assertTrue(first.getCondition().endsWith("成交≥1.8万亿"), first.getCondition());
     }
 
     @Test
     void indexRowsWithOnlyChangeAreFine() {
         ReviewDoc doc = ReviewImportParser.parse(fixture(GOLDEN), TODAY);
 
-        assertEquals(new BigDecimal("3942.09"), doc.getIndexes().get(0).getClose());
-        assertEquals(new BigDecimal("0.02"), doc.getIndexes().get(0).getChangePct());
+        assertEquals(new BigDecimal("3550.10"), doc.getIndexes().get(0).getClose());
+        assertEquals(new BigDecimal("0.20"), doc.getIndexes().get(0).getChangePct());
         // 深成那天只记了涨跌没记收盘：缺的是"没说"，不是 0。
         assertNull(doc.getIndexes().get(1).getClose());
-        assertEquals(new BigDecimal("0.10"), doc.getIndexes().get(1).getChangePct());
-        assertEquals(new BigDecimal("-1.61"), doc.getIndexes().get(4).getChangePct());
+        assertEquals(new BigDecimal("0.30"), doc.getIndexes().get(1).getChangePct());
+        assertEquals(new BigDecimal("-0.90"), doc.getIndexes().get(4).getChangePct());
     }
 
     @Test
@@ -197,7 +197,7 @@ class ReviewImportParserTest {
         ReviewDoc.AnswerRow path2 = doc.getAnswers().get(0);
         assertEquals("路径二", path2.getName());
         assertEquals("命中", path2.getResult());
-        assertEquals("跌停扩至17家+竞业达5板失败", path2.getNote());
+        assertEquals("跌停扩至18家+样例标的甲冲高失败", path2.getNote());
         assertEquals("违约", doc.getAnswers().get(1).getResult());
     }
 
@@ -216,9 +216,9 @@ class ReviewImportParserTest {
     void freeTextValuesWithSlashesAndFullWidthPunctuationSurvive() {
         ReviewDoc doc = ReviewImportParser.parse(fixture(GOLDEN), TODAY);
 
-        assertEquals("液冷服务器", doc.single("主线").getRaw());
+        assertEquals("样例题材甲", doc.single("主线").getRaw());
         assertTrue(doc.single("轮动观察").getRaw().contains("一日游"));
-        assertEquals("1846/3570", doc.single("涨跌家数").getRaw());
+        assertEquals("2050/3000", doc.single("涨跌家数").getRaw());
         assertTrue(doc.single("对照").getRaw().contains("44/16"),
                 "对照键只存不解析，用来兑现「46 vs 44 让你核」这句话");
     }

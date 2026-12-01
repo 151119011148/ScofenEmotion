@@ -231,8 +231,8 @@ class ReviewMdFormatterTest {
 
         assertFalse(prose.contains("```meta"), "围栏块本身也算块内，不该带出来");
         assertFalse(prose.contains("主线明确度: 1"), "meta 里的键值不该混进正文");
-        assertTrue(prose.startsWith("# 每日复盘 · 2026-09-03"), prose);
-        assertTrue(prose.contains("一字板高标含金量不足"), "正文末尾要完整：" + prose);
+        assertTrue(prose.startsWith("# 合成复盘样例"), prose);
+        assertTrue(prose.contains("合成样例结束。"), "正文末尾要完整：" + prose);
     }
 
     @Test

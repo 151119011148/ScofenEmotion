@@ -4,10 +4,6 @@ server:
 spring:
   # 真值不进仓库：环境变量 MYSQL_IP / MYSQL_PASSWORD / JWT_SECRET，或在本机自己放一份
   # application-local.yml（.gitignore 已经挡住这份文件名，仓库里再也没有它）。见 README「二、后端 1」。
-  # 走 profile 文档而不是 spring.config.import：导入的那份优先级低于本文件，占位会反过来盖掉真值。
-  # additional-location: 覆盖多种工作目录场景（IDE 启动在项目根 / 命令行 cd emotion-server / java -jar 所在目录）
-  config:
-    additional-location: "file:./,file:./emotion-server/"
   profiles:
     active: local
   datasource:
@@ -42,7 +38,7 @@ spring:
   quartz:
     job-store-type: jdbc
     scheduler-name: emotion-scheduler
-    auto-startup: true
+    auto-startup: false
     overwrite-existing-jobs: true
     jdbc:
       # QRTZ_* 的建表由 Flyway V25 负责。这里必须 never：两条路径同时建表会互相踩。
@@ -56,6 +52,18 @@ spring:
       org.quartz.jobStore.tablePrefix: QRTZ_
       org.quartz.jobStore.misfireThreshold: 60000
       org.quartz.threadPool.threadCount: 3
+
+scheduler:
+  enabled: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
 
 mybatis-plus:
   configuration:

@@ -28,6 +28,10 @@ import java.util.function.Consumer;
 @Service
 public class DailyRecordService {
 
+    private static final com.fasterxml.jackson.databind.ObjectMapper SCORE_JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()
+                    .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
     private static final Logger log = LoggerFactory.getLogger(DailyRecordService.class);
 
     /** 交易日历按北京时间切，JVM 默认时区不可信（前端用的是 UTC，两边会错位）。 */
@@ -48,6 +52,7 @@ public class DailyRecordService {
         this.marketDailyStore = marketDailyStore;
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public DailyRecord createOrUpdate(DailyRecordRequest req, Set<String> present) {
         LocalDate date = req.getTradeDate() != null ? req.getTradeDate() : today();
 
@@ -78,17 +83,8 @@ public class DailyRecordService {
         DailyRecord existing = rawByDate(date);
         DailyRecord record = existing != null ? existing : blank(date);
 
-        // 改判过的日子先记住人工结论：导入不接收「阶段」这个键，所以它没资格把改判盖掉。
-        // 复盘页那条路（copyFields 之后 scoreAndPlace 无条件重写 stage）上的同类问题不在这里动，等你点头。
-        boolean overridden = existing != null && existing.getStageOverridden() != null
-                && existing.getStageOverridden() == 1 && !isBlank(existing.getStage());
-        String manualStage = overridden ? existing.getStage() : null;
-
         mutator.accept(record);
         scoreAndPlace(date, record);
-        if (manualStage != null) {
-            record.setStage(manualStage);
-        }
 
         save(date, record, existing);
         return record;
@@ -113,7 +109,6 @@ public class DailyRecordService {
         } else {
             dailyRecordMapper.insert(record);
         }
-        resequence();
     }
 
     private DailyRecord blank(LocalDate date) {
@@ -138,7 +133,6 @@ public class DailyRecordService {
         }
         scoreAndPlace(date, record);
         dailyRecordMapper.updateById(record);
-        resequence();
         return record;
     }
 
@@ -161,14 +155,7 @@ public class DailyRecordService {
         DailyRecord existing = rawByDate(date);
         DailyRecord record = existing != null ? existing : blank(date);
 
-        boolean overridden = existing != null && existing.getStageOverridden() != null
-                && existing.getStageOverridden() == 1 && !isBlank(existing.getStage());
-        String manualStage = overridden ? existing.getStage() : null;
-
         scoreAndPlace(date, record);
-        if (manualStage != null) {
-            record.setStage(manualStage);
-        }
 
         save(date, record, existing);
         return existing == null;
@@ -183,46 +170,11 @@ public class DailyRecordService {
             scoreAndPlace(record.getTradeDate(), record);
             dailyRecordMapper.updateById(record);
         }
-        resequence();
         return all.size();
     }
 
-    /**
-     * 子段序号整条重排。
-     *
-     * <p>不能只改当天那一行：段号问的是"这是第几个退潮段"，答案在更早的记录里。
-     * 回写用的是从库里读出来的整行对象——派生列全是 ALWAYS 策略，
-     * new 一个只带 id + 两列的实体去 updateById 会把九个分一并清成 NULL。
-     */
-    private void resequence() {
-        List<DailyRecord> all = dailyRecordMapper.selectList(
-                new LambdaQueryWrapper<DailyRecord>()
-                        .orderByAsc(DailyRecord::getTradeDate));
-        Integer[] beforeSeq = new Integer[all.size()];
-        String[] beforePhase = new String[all.size()];
-        for (int i = 0; i < all.size(); i++) {
-            beforeSeq[i] = all.get(i).getStageSeq();
-            beforePhase[i] = all.get(i).getStagePhase();
-        }
-        // 7-stage CycleStageMachine 已下线（五维 4 带不再需要 "反弹/一阶段/二阶段" 的回合段号）。
-        // 保留 resequence 链路以便 Stage 7 接入新的带变化段号；现在它是 no-op。
-        int changed = 0;
-        for (int i = 0; i < all.size(); i++) {
-            DailyRecord row = all.get(i);
-            boolean sameSeq = row.getStageSeq() == null ? beforeSeq[i] == null : row.getStageSeq().equals(beforeSeq[i]);
-            boolean samePhase = row.getStagePhase() == null ? beforePhase[i] == null
-                    : row.getStagePhase().equals(beforePhase[i]);
-            if (!sameSeq || !samePhase) {
-                dailyRecordMapper.updateById(row);
-                changed++;
-            }
-        }
-        if (changed > 0) {
-            log.info("子段重排：{} 行有变", changed);
-        }
-    }
-
     private void scoreAndPlace(LocalDate date, DailyRecord record) {
+        String manualStage = Integer.valueOf(1).equals(record.getStageOverridden()) ? record.getStage() : null;
         // 客观九数已与用户隔离：打分前从全局 t_market_daily 回填 carrier 上还空着的客观字段。
         // carrier 上非空的（本次表单/md 刚提交的）保持不动——upsert 已先落库，两者本就是同一份值。
         fillMarketDefaults(record, date);
@@ -249,7 +201,25 @@ public class DailyRecordService {
 
         // 2) 五维引擎：覆写 total_score / temperature / stage / scored_dims，并写入新增的
         //    score_market…anchor + signal_flags + forced_ebb。也就是说温度计读数的权威口径已切到五维。
-        applyFiveDimScore(record, in);
+        ScoringTree tree = in.getScoringTree() == null ? BoardScoreCalculator.builtinTree() : in.getScoringTree();
+        BoardScoreCalculator.Result result = BoardScoreCalculator.evaluate(tree, in.getMetrics());
+        applyFiveDimResult(record, result);
+        ScoreDetailVO detail = detailOf(date, in, tree, result);
+        detail.setScoredAt(java.time.LocalDateTime.now(CN));
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(SCORE_JSON.writeValueAsBytes(tree));
+            StringBuilder version = new StringBuilder();
+            for (byte b : digest) version.append(String.format("%02x", b & 0xff));
+            detail.setModelVersion(version.toString());
+            record.setScoreDetailJson(SCORE_JSON.writeValueAsString(detail));
+            record.setScoreModelVersion(detail.getModelVersion());
+            record.setScoredAt(detail.getScoredAt());
+        } catch (java.io.IOException | java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("评分留档失败", e);
+        }
+        if (!isBlank(manualStage)) {
+            record.setStage(manualStage);
+        }
     }
 
     /**
@@ -262,8 +232,10 @@ public class DailyRecordService {
      */
     static void applyFiveDimScore(DailyRecord record, ScoreInputs in) {
         ScoringTree tree = in.getScoringTree() != null ? in.getScoringTree() : BoardScoreCalculator.builtinTree();
-        BoardScoreCalculator.Result r = BoardScoreCalculator.evaluate(tree, in.getMetrics());
+        applyFiveDimResult(record, BoardScoreCalculator.evaluate(tree, in.getMetrics()));
+    }
 
+    private static void applyFiveDimResult(DailyRecord record, BoardScoreCalculator.Result r) {
         record.setScoreMarket(r.getDimScores().get("market"));
         record.setScoreThemeMain(r.getDimScores().get("theme_main"));
         record.setScoreBoard(r.getDimScores().get("board"));
@@ -306,17 +278,24 @@ public class DailyRecordService {
      */
     public ScoreDetailVO scoreDetail(LocalDate date) {
         DailyRecord record = rawByDate(date);
+        if (record != null && record.getScoreDetailJson() != null) {
+            try {
+                return SCORE_JSON.readValue(record.getScoreDetailJson(), ScoreDetailVO.class);
+            } catch (java.io.IOException e) {
+                log.warn("{} 评分留档无法读取", date, e);
+            }
+        }
         DailyRecord base = record != null ? record : blank(date);
-        // 即使这天没有主观行，五维明细也要能看到全局客观读数（涨停/量能/红盘率来自 t_market_daily）。
         fillMarketDefaults(base, date);
         ScoreInputs in = scoreContext.forDate(date, base);
-        ScoringTree tree = in.getScoringTree();
-        boolean fromDb = tree != null;
-        if (tree == null) {
-            tree = BoardScoreCalculator.builtinTree();
-        }
-        BoardScoreCalculator.Result r = BoardScoreCalculator.evaluate(tree, in.getMetrics());
+        ScoringTree tree = in.getScoringTree() == null ? BoardScoreCalculator.builtinTree() : in.getScoringTree();
+        ScoreDetailVO detail = detailOf(date, in, tree, BoardScoreCalculator.evaluate(tree, in.getMetrics()));
+        detail.setPreview(true);
+        return detail;
+    }
 
+    private static ScoreDetailVO detailOf(LocalDate date, ScoreInputs in, ScoringTree tree,
+                                          BoardScoreCalculator.Result r) {
         ScoreDetailVO vo = new ScoreDetailVO();
         vo.setTradeDate(date);
         vo.setModelKey(tree.getModelKey());
@@ -327,7 +306,7 @@ public class DailyRecordService {
         vo.setForcedEbbReason(r.getForcedEbbReason());
         vo.setEcologyDivergence(r.getEcologyDivergence());
         vo.setEcologyDivergenceLabel(r.getEcologyDivergenceLabel());
-        vo.setSource(fromDb ? "DB" : "BUILTIN");
+        vo.setSource(in.getScoringTree() != null ? "DB" : "BUILTIN");
         if (in.getMetrics() != null) {
             vo.setMetrics(new java.util.LinkedHashMap<>(in.getMetrics()));
         }
@@ -515,8 +494,8 @@ public class DailyRecordService {
         if (req.getReviewNote() != null) record.setReviewNote(req.getReviewNote());
         if (req.getTomorrowPlan() != null) record.setTomorrowPlan(req.getTomorrowPlan());
 
-        if (req.getStageOverridden() != null && req.getStageOverridden() == 1
-                && req.getStage() != null) {
+        if (!present.contains("stageOverridden")) return;
+        if (Integer.valueOf(1).equals(req.getStageOverridden()) && !isBlank(req.getStage())) {
             record.setStage(req.getStage());
             record.setStageOverridden(1);
         } else {

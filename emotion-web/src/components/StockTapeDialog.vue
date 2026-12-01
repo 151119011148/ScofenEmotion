@@ -69,7 +69,7 @@
 <script setup>
 import { computed, watch, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import * as echarts from 'echarts'
+import * as echarts from '../utils/charts'
 import { useStockTape, closeStockTape } from '../utils/stockTape'
 
 const { visible, code, name, date, tape, loading, error } = useStockTape()

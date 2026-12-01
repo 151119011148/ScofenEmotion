@@ -48,15 +48,20 @@ public class StockPoolWriter {
     @Transactional(rollbackFor = Exception.class)
     public int replaceForDate(LocalDate date,
                               PoolResult limitUp, PoolResult limitDown, PoolResult broken,
-                              List<PoolRow> bigLossRows) {
+                              List<PoolRow> bigLossRows, boolean closed) {
         // 三个池必须都取到才重写。少一个还照删，就会把上一次完整的明细换成残缺的一份，
         // 而残缺的那份看起来和完整的一模一样。
         if (limitUp == null || !limitUp.isOk()
                 || limitDown == null || !limitDown.isOk()
-                || broken == null || !broken.isOk()) {
+                || broken == null || !broken.isOk()
+                || limitUp.isTruncated() || limitDown.isTruncated() || broken.isTruncated()) {
             log.info("{} 三个池未全部取到，跳过明细重写以保留上一次完整数据", date);
             return -1;
         }
+
+        mapper.ensurePoolBatch(date);
+        Integer previous = mapper.lockPoolBatch(date);
+        if (!closed && Integer.valueOf(1).equals(previous)) return -1;
 
         Set<String> bigLossCodes = new HashSet<>();
         for (PoolRow row : bigLossRows) {
@@ -72,6 +77,7 @@ public class StockPoolWriter {
         for (int from = 0; from < rows.size(); from += CHUNK) {
             mapper.insertBatch(rows.subList(from, Math.min(from + CHUNK, rows.size())));
         }
+        mapper.updatePoolBatch(date, closed);
         log.info("{} 盘面明细写入 {} 行（涨停 {} / 跌停 {} / 炸板 {}，其中大面 {} 只）",
                 date, rows.size(), limitUp.getRows().size(), limitDown.getRows().size(),
                 broken.getRows().size(), bigLossCodes.size());

@@ -44,6 +44,17 @@ public class MarketConfig {
                 .build();
     }
 
+    @Bean(name = "marketOrchestrator", destroyMethod = "shutdown")
+    public ExecutorService marketOrchestrator() {
+        AtomicInteger seq = new AtomicInteger();
+        return new java.util.concurrent.ThreadPoolExecutor(2, 2, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(16), runnable -> {
+                    Thread thread = new Thread(runnable, "market-orchestrator-" + seq.incrementAndGet());
+                    thread.setDaemon(true);
+                    return thread;
+                });
+    }
+
     @Bean(name = "marketExecutor", destroyMethod = "shutdown")
     public ExecutorService marketExecutor(@Value("${market.pool-size:5}") int poolSize) {
         final AtomicInteger seq = new AtomicInteger();

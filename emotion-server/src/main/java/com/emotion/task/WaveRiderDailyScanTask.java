@@ -16,7 +16,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
@@ -93,6 +92,7 @@ public class WaveRiderDailyScanTask implements ManagedTask {
 
         int scanned = 0;
         int candidates = 0;
+        boolean screenFailed = false;
         StringBuilder detail = new StringBuilder();
 
         // 首板筛选（站上年线）算在跑策略<b>之前</b>、一天一次：
@@ -101,8 +101,12 @@ public class WaveRiderDailyScanTask implements ManagedTask {
         // 把选股整趟带崩是 D9 空一节，两者代价不对等。
         try {
             int screened = screenService.screen(today).size();
-            detail.append("首板筛选").append(screened).append("只；");
+            com.emotion.vo.FirstBoardScreenState state = screenService.state(today);
+            screenFailed = state == null || !"COMPLETE".equals(state.getStatus());
+            detail.append("首板筛选").append(screened).append("只")
+                    .append(screenFailed ? "（数据未齐）；" : "；");
         } catch (RuntimeException e) {
+            screenFailed = true;
             log.warn("首板筛选失败（不影响选股）：{}", e.toString());
             detail.append("首板筛选失败；");
         }
@@ -111,7 +115,11 @@ public class WaveRiderDailyScanTask implements ManagedTask {
             try {
                 WaveRiderEngine.Outcome o = engine.run(s.getId(), today,
                         com.emotion.entity.StrategyRun.TRIGGER_SCHEDULE, false);
-                scanned++;
+                if (com.emotion.entity.StrategyRun.STATUS_SUCCESS.equals(o.getStatus())
+                        || com.emotion.entity.StrategyRun.STATUS_EMPTY.equals(o.getStatus())) {
+                    scanned++;
+                }
+                detail.append(o.getStatus()).append(" ");
                 candidates += o.getCandidates().size();
                 detail.append(s.getName()).append("→").append(o.getCandidates().size()).append("只");
                 if (!o.getWarnings().isEmpty()) {
@@ -124,8 +132,9 @@ public class WaveRiderDailyScanTask implements ManagedTask {
             }
         }
 
-        return TaskResult.ok(String.format("%s 选股完成：%d/%d 个策略跑出 %d 只候选。%s",
-                today, scanned, strategies.size(), candidates, detail.toString()));
+        String message = String.format("%s 选股结束：%d/%d 个策略发布 %d 只候选。%s",
+                today, scanned, strategies.size(), candidates, detail.toString());
+        return screenFailed || scanned != strategies.size() ? TaskResult.fail(message) : TaskResult.ok(message);
     }
 
     /**
@@ -153,11 +162,6 @@ public class WaveRiderDailyScanTask implements ManagedTask {
     }
 
     private boolean isTradingDay(LocalDate date) {
-        DayOfWeek dow = date.getDayOfWeek();
-        if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) {
-            return false;
-        }
-        List<LocalDate> holidays = tradingHolidayMapper.listBetween(date, date);
-        return holidays == null || holidays.isEmpty();
+        return com.emotion.service.TradingCalendar.isTradingDay(tradingHolidayMapper, date);
     }
 }

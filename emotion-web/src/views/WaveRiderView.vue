@@ -5,9 +5,7 @@
         <h2>策略选股</h2>
         <!-- 整段是口径说明（买点在哪、收益以哪个价起算、备选口径），属策略定义不是结果 -->
         <p class="sub" v-if="$canRule">
-          WaveRider · 连板周期选股引擎。候选为 <b>T 日已涨停</b>的个股。
-          本策略是 <b>打板</b>策略：买点在 T 日涨停板上，收益基准取 <b>T 日收盘价</b>（即 T 日涨停价）；
-          同时并排给出「D+1 开盘再接」的备选口径供对比。
+          候选为 T 日收盘涨停的个股，同时跟踪次日相对前收与次日开盘至收盘的表现。
         </p>
       </div>
       <div class="head-actions">
@@ -26,7 +24,7 @@
       <span class="lab">交易日</span>
       <el-date-picker v-model="date" type="date" size="small" value-format="YYYY-MM-DD"
         placeholder="取最近一个已产出的交易日" :disabled-date="disabledDate" :cell-class-name="cellClass"
-        style="width: 170px" @change="loadCandidates" />
+        style="width: 170px" @change="loadAll" />
 
       <span class="lab">导出</span>
       <el-button size="small" text @click="doExport('md')">md</el-button>
@@ -331,7 +329,7 @@
       <template v-else>
         <!-- 手机档：复盘池读的是「昨天那批今天怎么样了」，所以卡片第一行就把结果说完
              （晋级 / 未连板 / 待验证），第二行才是两个收益口径与跳空。
-             接盘收益在桌面上是加粗的那一列（排不到队时真正拿到的数），这里同样加粗。 -->
+             次日盘中涨幅在桌面上是加粗的那一列（排不到队时真正拿到的数），这里同样加粗。 -->
         <div v-if="isNarrow" class="m-cards">
           <div v-for="row in reviewPool.candidates" :key="row.code" class="m-card">
             <div class="mc-head">
@@ -353,13 +351,13 @@
                 </b>
               </div>
               <div class="mc-cell">
-                <i>打板收益</i>
+                <i>次日涨幅</i>
                 <b :class="t1Of(row) && t1Of(row).t1ChangePct != null ? cls(t1Of(row).t1ChangePct) : 'mut'">
                   {{ t1Of(row) ? pctOr(t1Of(row).t1ChangePct) : '—' }}
                 </b>
               </div>
               <div class="mc-cell">
-                <i>接盘收益</i>
+                <i>次日盘中涨幅</i>
                 <b class="mc-strong" :class="bPct(row) != null ? cls(bPct(row)) : 'mut'">
                   {{ pctOr(bPct(row)) }}
                 </b>
@@ -422,7 +420,7 @@
                 <span v-else class="mut">—</span>
               </template>
             </el-table-column>
-            <el-table-column label="打板收益" width="92" align="right" header-align="right">
+            <el-table-column label="次日涨幅" width="92" align="right" header-align="right">
               <template #default="{ row }">
                 <span v-if="t1Of(row) && t1Of(row).t1ChangePct != null" :class="['num', cls(t1Of(row).t1ChangePct)]">
                   {{ pct(t1Of(row).t1ChangePct) }}
@@ -430,7 +428,7 @@
                 <span v-else class="mut">—</span>
               </template>
             </el-table-column>
-            <el-table-column label="接盘收益" width="92" align="right" header-align="right">
+            <el-table-column label="次日盘中涨幅" width="92" align="right" header-align="right">
               <template #default="{ row }">
                 <span v-if="bPct(row) != null" :class="['num', cls(bPct(row))]">
                   <b>{{ pct(bPct(row)) }}</b>
@@ -449,25 +447,22 @@
         </div>
 
         <!-- 两个收益公式、晋级判据（D+1 仍封涨停且连板数正好多一板）、建议仓位读落库值的说明。
-             列名与数字本身照旧给所有人——「打板收益 +3.2%」是结果，怎么算出来的才是规则。 -->
+             列名与数字本身照旧给所有人——「次日涨幅 +3.2%」是结果，怎么算出来的才是规则。 -->
         <p class="fn" v-if="$canRule">
-          两个收益口径并排给，是因为本策略的真实买点在 <b>D 日涨停板上</b>：
-          <b>打板收益</b>＝<code>close(D+1) / close(D) − 1</code>，排得到队时你实际拿到的；
-          <b>接盘收益</b>＝<code>close(D+1) / open(D+1) − 1</code>，排不到队、次日开盘再接的备选口径，
-          由打板收益与 <b>T+1 跳空</b>推出来，不回上游取价。
-          <b>结果</b>看的是<b>晋级</b>——D+1 仍封涨停<b>且</b>连板数正好比 D 日多一板——而不是赚亏，
-          所以会出现「打板收益为正、结果却是未连板」：高开回落那种，钱可能赚了，板没接上。
-          <b>建议仓位</b>读的是这一行<b>当前落库</b>的值；历史重跑之后它会跟着变，
-          不再是你当晚看到的那个数，表头的候选日就是用来对齐这件事的。
+          <b>次日涨幅</b>＝<code>close(T+1) / close(T) − 1</code>。
+          <b>次日盘中涨幅</b>＝<code>close(T+1) / open(T+1) − 1</code>。
+          两项均为行情表现。晋级要求次日仍涨停且连板数加一。
+          建议仓位按批次留档，缺温度时由晚间评分任务补齐。
         </p>
 
         <div v-if="!reviewPool.verifiedCount" class="empty">
-          <template v-if="!reviewPool.t1Date">
-            {{ reviewPool.tradeDate }} 的次日交易日还没到，等它收盘才有得验
+          <template v-if="reviewPool.t1Status === 'PENDING'">
+            验证日 {{ reviewPool.t1Date }} 尚未到
           </template>
-          <template v-else>
-            验证日 {{ reviewPool.t1Date }} 的行情已入库，是 T+1 回补还没跑——每交易日 20:30 补一次，跑完这里自动出数
+          <template v-else-if="reviewPool.t1Status === 'WAITING_DATA'">
+            验证日 {{ reviewPool.t1Date }} 的收盘行情未齐
           </template>
+          <template v-else>验证日 {{ reviewPool.t1Date }} 暂无验证结果，等候日 K 或回补</template>
         </div>
       </template>
     </el-card>
@@ -507,12 +502,12 @@
             <div class="k-val up">{{ pctOr(review.overall.promoteRate) }}</div>
           </div>
           <div class="kpi">
-            <div class="k-lab">打板收益（T 日封板买入）</div>
+            <div class="k-lab">次日涨幅（相对 T 日收盘）</div>
             <div class="k-val" :class="cls(review.overall.avgChangeA)">{{ pctOr(review.overall.avgChangeA) }}</div>
             <div class="k-fn" v-if="$canRule">本策略真实口径，前提是当天排到了队</div>
           </div>
           <div class="kpi">
-            <div class="k-lab">接盘收益（D+1 开盘买）</div>
+            <div class="k-lab">次日盘中涨幅（相对次日开盘）</div>
             <div class="k-val" :class="cls(review.overall.avgChangeB)">{{ pctOr(review.overall.avgChangeB) }}</div>
             <div class="k-fn" v-if="$canRule">备选打法：放弃打板、次日开盘再接</div>
           </div>
@@ -536,7 +531,7 @@
           <thead>
             <tr>
               <th>跳空区间</th><th>样本</th><th>占比</th><th>晋级率</th>
-              <th>打板收益</th><th>接盘收益</th><th>接盘胜率</th>
+              <th>次日涨幅</th><th>次日盘中涨幅</th><th>次日盘中上涨率</th>
             </tr>
           </thead>
           <tbody>
@@ -561,7 +556,7 @@
           <thead>
             <tr>
               <th>封单强度{{ $canRule ? '（封单额 ÷ 成交额）' : '' }}</th><th>样本</th><th>晋级率</th>
-              <th>打板收益</th><th>打板胜率</th><th>接盘收益</th><th>接盘胜率</th>
+              <th>次日涨幅</th><th>次日上涨率</th><th>次日盘中涨幅</th><th>次日盘中上涨率</th>
             </tr>
           </thead>
           <tbody>
@@ -598,6 +593,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { waveriderApi } from '../api/modules'
 import { openStockTape } from '../utils/stockTape'
+import { marketToday, shiftDate } from '../utils/marketDates'
 import { useTradingCalendar } from '../utils/tradingCalendar'
 import { useUserStore } from '../stores/user'
 import { canSeeRules } from '../utils/ruleVisibility'
@@ -792,7 +788,7 @@ function posText(v) {
 /**
  * 封单强度 = 封单额 ÷ 成交额，单位 %。这是候选池的排序依据（<b>降序</b>）：
  * 在本策略真实的买点（T 日涨停板）上，它是唯一跨档单调的正向因子——
- * 实测五档打板收益 +1.71 / +3.55 / +4.37 / +5.40 / +7.56 %、胜率 53% → 87%。
+ * 实测五档次日涨幅 +1.71 / +3.55 / +4.37 / +5.40 / +7.56 %、胜率 53% → 87%。
  * 它同时是「排不排得到队」的指示：≥150% 的样本 97.5% 在 T 日开盘即封。
  */
 function sealRatio(row) {
@@ -854,7 +850,7 @@ function bdOf(row) {
  */
 function posTip(row) {
   const d = fdOf(row)
-  const t = d ? d.temperature : null
+  const t = row?.positionTemperature ?? d?.temperature ?? null
   const s = d ? d.temperature_scale : null
   if (row.suggestPosition == null) {
     return t == null && s == null ? '' : '当日无情绪温度记录，仓位置空（不按 0 处理）'
@@ -1081,69 +1077,46 @@ async function loadStrategies() {
  * try/catch 吞得掉异常，吞不掉 api/index.js 拦截器弹的那条红。所以直接不发——
  * 顺带省一次往返，也不必去 api/modules.js 加 skipErrorToast。
  */
-async function loadConfig() {
-  if (!strategyId.value || !canSeeRules()) {
-    cfg.value = null
-    return
-  }
-  try {
-    const res = await waveriderApi.strategyDetail(strategyId.value)
-    cfg.value = ((res && res.data) || {}).currentConfig || null
-  } catch (e) {
-    cfg.value = null
-  }
-}
+let loadSequence = 0
 
-async function loadCandidates() {
-  if (!strategyId.value) return
+async function loadAll() {
+  const id = strategyId.value
+  const selected = date.value
+  const request = ++loadSequence
+  candidates.value = []
+  reviewPool.value = null
+  review.value = null
+  cfg.value = null
+  emptyReason.value = ''
+  funnel.value = []
+  runMeta.value = null
+  warnText.value = ''
+  if (!id) return
+
+  const config = canSeeRules() ? waveriderApi.strategyDetail(id).catch(() => null) : Promise.resolve(null)
   try {
-    const res = await waveriderApi.candidates(strategyId.value, date.value)
-    const d = (res && res.data) || {}
+    const [res, configResult] = await Promise.all([waveriderApi.candidates(id, selected), config])
+    if (request !== loadSequence) return
+    const d = res?.data || {}
+    const actual = d.tradeDate || selected
     candidates.value = d.candidates || []
     reviewPool.value = d.reviewPool || null
     emptyReason.value = d.emptyReason || ''
-    funnel.value = toFunnel(d.funnel)
-    date.value = d.tradeDate || date.value
-    warnText.value = d.runWarning ? '本次运行告警：' + d.runWarning : ''
-    if (d.runStatus) {
-      runMeta.value = { date: d.tradeDate, status: d.runStatus, cost: null }
+    funnel.value = Object.keys(d.funnel || {}).map(key => ({ key, value: d.funnel[key] }))
+    date.value = actual
+    cfg.value = d.publishedConfig || configResult?.data?.currentConfig || null
+    if (d.runWarning) warnText.value = '发布批次告警：' + d.runWarning
+    if (d.runStatus) runMeta.value = { date: d.tradeDate, status: d.runStatus, cost: null }
+    if (d.latestAttemptStatus && d.latestAttemptStatus !== d.runStatus) {
+      const note = '最近尝试状态：' + d.latestAttemptStatus
+      warnText.value = warnText.value ? warnText.value + '；' + note : note
     }
+    const to = actual || marketToday()
+    const stats = await waveriderApi.review(id, shiftDate(to, -30), to).catch(() => null)
+    if (request === loadSequence) review.value = stats?.data || null
   } catch (e) {
-    candidates.value = []
-    // 一起清掉：留着上一批的验证结果、候选池却是空的，看起来像真数据而不是加载失败
-    reviewPool.value = null
+    if (request === loadSequence) emptyReason.value = '候选池读取失败，请刷新'
   }
-}
-
-async function loadReview() {
-  if (!strategyId.value) return
-  const to = date.value || new Date().toISOString().slice(0, 10)
-  const from = shiftDays(to, -30)
-  try {
-    const res = await waveriderApi.review(strategyId.value, from, to)
-    review.value = (res && res.data) || null
-  } catch (e) {
-    review.value = null
-  }
-}
-
-function toFunnel(obj) {
-  if (!obj) return []
-  return Object.keys(obj).map((k) => ({ key: k, value: obj[k] }))
-}
-
-function shiftDays(iso, days) {
-  const d = new Date(iso + 'T00:00:00')
-  d.setDate(d.getDate() + days)
-  return d.toISOString().slice(0, 10)
-}
-
-async function loadAll() {
-  if (!strategyId.value) return
-  // loadReview 排在 loadCandidates 之后是有意为之：候选接口会把 date 归一到本次实际运行日，
-  // 回顾那 30 天窗口要跟它同源。config 只喂 tooltip 说明，与两者无关，并发拉。
-  await Promise.all([loadCandidates(), loadConfig()])
-  await loadReview()
 }
 
 async function runNow() {
@@ -1151,6 +1124,7 @@ async function runNow() {
     ElMessage.warning('先选一个策略')
     return
   }
+  const id = strategyId.value
   running.value = true
   try {
     const res = await waveriderApi.run({
@@ -1159,7 +1133,11 @@ async function runNow() {
       dryRun: false
     })
     const d = (res && res.data) || {}
-    runMeta.value = { date: d.tradeDate, status: d.status, cost: null }
+    if (d.status === "FAILED" || d.status === "SKIPPED") {
+      ElMessage.warning(d.status === "FAILED" ? "选股失败，保留已发布结果" : "收盘行情未齐，保留已发布结果")
+      return
+    }
+    if (strategyId.value !== id) return
     ElMessage.success('运行完成：产出 ' + (d.candidateCount || 0) + ' 只候选'
       + (d.t1Backfill === 'scheduled' ? '；T+1 表现后台补写中，稍后点刷新可见' : ''))
     await loadAll()

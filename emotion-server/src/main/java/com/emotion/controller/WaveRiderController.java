@@ -90,7 +90,7 @@ public class WaveRiderController {
                                TopicHeatService topicHeatService,
                                TiantiService tiantiService,
                                ObjectMapper objectMapper,
-                               @Qualifier("marketExecutor") ExecutorService marketExecutor) {
+                               @Qualifier("marketOrchestrator") ExecutorService marketExecutor) {
         this.configService = configService;
         this.engine = engine;
         this.reviewService = reviewService;
@@ -232,7 +232,7 @@ public class WaveRiderController {
             throw new IllegalArgumentException("strategyId 不能为空");
         }
         configService.requireStrategy(req.getStrategyId());
-        LocalDate date = parse(req.getTradeDate(), LocalDate.now());
+        LocalDate date = parse(req.getTradeDate(), LocalDate.now(com.emotion.service.TradingCalendar.ZONE));
         boolean dryRun = Boolean.TRUE.equals(req.getDryRun());
         WaveRiderEngine.Outcome o = engine.run(req.getStrategyId(), date, StrategyRun.TRIGGER_MANUAL, dryRun);
         // 手动运行不经定时任务，没人替它补账，所以在这里挂上。放在 run() 之后：
@@ -241,7 +241,9 @@ public class WaveRiderController {
         // 丢线程池而不是原地补：回补要逐只票拉日 K，弱网下一只几秒、十几只起步就超了前端
         // 10 秒的超时——那会让人看到「请求失败」的红色提示，而实际上候选已经跑好了。
         // 补账跟本次结果的展示无关，晚几秒落库不改变任何结论。
-        if (!dryRun) {
+        boolean published = !dryRun && (StrategyRun.STATUS_SUCCESS.equals(o.getStatus())
+                || StrategyRun.STATUS_EMPTY.equals(o.getStatus()));
+        if (published) {
             marketExecutor.submit(() -> engine.backfillAround(req.getStrategyId(), date));
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -249,7 +251,7 @@ public class WaveRiderController {
         out.put("status", o.getStatus());
         out.put("tradeDate", date);
         out.put("candidateCount", o.getCandidates().size());
-        out.put("t1Backfill", dryRun ? "skipped" : "scheduled");
+        out.put("t1Backfill", published ? "scheduled" : "skipped");
         out.put("funnel", o.getFunnel());
         out.put("warnings", o.getWarnings());
         nodeService.tagCandidates(o.getCandidates());
@@ -269,7 +271,7 @@ public class WaveRiderController {
     public ApiResponse<Map<String, Object>> backfill(@RequestParam Long strategyId,
  @RequestParam String date) {
         configService.requireStrategy(strategyId);
-        LocalDate d = parse(date, LocalDate.now());
+        LocalDate d = parse(date, LocalDate.now(com.emotion.service.TradingCalendar.ZONE));
         int n = engine.backfillT1(strategyId, d);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("strategyId", strategyId);
@@ -287,7 +289,7 @@ public class WaveRiderController {
                 .orderByDesc(StrategyRun::getStartedAt)
                 .last("LIMIT 100");
         if (date != null && !date.trim().isEmpty()) {
-            q = q.eq(StrategyRun::getTradeDate, parse(date, LocalDate.now()));
+            q = q.eq(StrategyRun::getTradeDate, parse(date, LocalDate.now(com.emotion.service.TradingCalendar.ZONE)));
         }
         return ApiResponse.ok(runMapper.selectList(q));
     }
@@ -306,7 +308,7 @@ public class WaveRiderController {
  @RequestParam(required = false) String date) {
         configService.requireStrategy(strategyId);
         LocalDate target = (date == null || date.trim().isEmpty())
-                ? latestCandidateDate(strategyId) : parse(date, LocalDate.now());
+                ? latestCandidateDate(strategyId) : parse(date, LocalDate.now(com.emotion.service.TradingCalendar.ZONE));
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("strategyId", strategyId);
@@ -325,20 +327,32 @@ public class WaveRiderController {
         tagAlerts(rows, target);
         out.put("candidates", rows);
         out.put("count", rows.size());
+        maskCandidateRules(rows);
         out.put("reviewPool", buildReviewPool(strategyId, target));
 
+        StrategyRun attempt = runMapper.selectOne(new LambdaQueryWrapper<StrategyRun>()
+                .eq(StrategyRun::getStrategyId, strategyId).eq(StrategyRun::getTradeDate, target)
+                .eq(StrategyRun::getDryRun, 0).orderByDesc(StrategyRun::getId).last("LIMIT 1"));
+        if (attempt != null) out.put("latestAttemptStatus", attempt.getStatus());
         StrategyRun last = runMapper.selectOne(new LambdaQueryWrapper<StrategyRun>()
                 .eq(StrategyRun::getStrategyId, strategyId)
                 .eq(StrategyRun::getTradeDate, target)
-                .orderByDesc(StrategyRun::getStartedAt)
+                .eq(StrategyRun::getDryRun, 0)
+                .in(StrategyRun::getStatus, StrategyRun.STATUS_SUCCESS, StrategyRun.STATUS_EMPTY)
+                .orderByDesc(StrategyRun::getId)
                 .last("LIMIT 1"));
         if (last != null) {
             out.put("runStatus", last.getStatus());
+            out.put("runId", last.getId());
+            if (RuleMask.canSeeRules()) out.put("publishedConfig", configService.configOfVersion(last.getVersionId()));
             out.put("runWarning", last.getWarning());
             out.put("funnel", parseJson(last.getDetailJson()));
         }
-        if (rows.isEmpty() && last != null) {
-            out.put("emptyReason", emptyReason(last));
+        if (rows.isEmpty()) {
+            if (last != null) out.put("emptyReason", emptyReason(last));
+            else if (attempt != null && StrategyRun.STATUS_SKIPPED.equals(attempt.getStatus())) {
+                out.put("emptyReason", "收盘行情未齐，候选尚未发布");
+            }
         }
         out.put("nodeCount", last == null ? 0 : last.getNodeCount());
         // 漏斗的键名里嵌着活的 min_board_count（引擎写的是 "连板≥" + cfg.getMinBoardCount()），
@@ -369,17 +383,38 @@ public class WaveRiderController {
         }
         List<CandidateStock> rows = candidateMapper.listOfDay(strategyId, prev);
         tagAlerts(rows, prev);
-        List<CandidateT1> t1 = t1Mapper.selectList(new LambdaQueryWrapper<CandidateT1>()
-                .eq(CandidateT1::getStrategyId, strategyId)
-                .eq(CandidateT1::getTradeDate, prev));
+        List<CandidateT1> t1 = reviewService.verified(rows);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("tradeDate", prev);
-        m.put("t1Date", marketStockMapper.nextDetailDate(prev));
+        LocalDate verification = engine.verificationDate(prev);
+        m.put("t1Date", verification);
+        m.put("t1Status", verification.isAfter(LocalDate.now(com.emotion.service.TradingCalendar.ZONE))
+                ? "PENDING" : engine.hasPoolData(verification) ? "READY" : "WAITING_DATA");
+        maskCandidateRules(rows);
         m.put("candidates", rows);
         m.put("t1", t1);
         m.put("candidateCount", rows.size());
         m.put("verifiedCount", t1.size());
         return m;
+    }
+
+    @GetMapping("/runs/{id}/snapshot")
+    public ApiResponse<Map<String, Object>> runSnapshot(@PathVariable Long id) {
+        StrategyRun run = runMapper.selectById(id);
+        if (run == null || !Integer.valueOf(0).equals(run.getDryRun())
+                || (!StrategyRun.STATUS_SUCCESS.equals(run.getStatus()) && !StrategyRun.STATUS_EMPTY.equals(run.getStatus()))) {
+            throw new IllegalArgumentException("没有这个已发布批次");
+        }
+        List<CandidateStock> rows = candidateMapper.selectList(new LambdaQueryWrapper<CandidateStock>()
+                .eq(CandidateStock::getRunId, id).orderByAsc(CandidateStock::getRankNo));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("runId", id);
+        out.put("tradeDate", run.getTradeDate());
+        out.put("versionId", run.getVersionId());
+        maskCandidateRules(rows);
+        out.put("candidates", rows);
+        out.put("t1", reviewService.verified(rows));
+        return ApiResponse.ok(out);
     }
 
     // ------------------------------------------------------------------ 节点
@@ -392,10 +427,10 @@ public class WaveRiderController {
         LambdaQueryWrapper<NodeDetect> q = new LambdaQueryWrapper<NodeDetect>()
                 .orderByDesc(NodeDetect::getTradeDate);
         if (from != null && !from.trim().isEmpty()) {
-            q = q.ge(NodeDetect::getTradeDate, parse(from, LocalDate.now()));
+            q = q.ge(NodeDetect::getTradeDate, parse(from, LocalDate.now(com.emotion.service.TradingCalendar.ZONE)));
         }
         if (to != null && !to.trim().isEmpty()) {
-            q = q.le(NodeDetect::getTradeDate, parse(to, LocalDate.now()));
+            q = q.le(NodeDetect::getTradeDate, parse(to, LocalDate.now(com.emotion.service.TradingCalendar.ZONE)));
         }
         if (type != null && !type.trim().isEmpty()) {
             q = q.eq(NodeDetect::getNodeType, type.trim().toUpperCase());
@@ -409,7 +444,7 @@ public class WaveRiderController {
         if (req.getNodeType() == null || req.getNodeType().trim().isEmpty()) {
             throw new IllegalArgumentException("nodeType 不能为空");
         }
-        LocalDate date = parse(req.getTradeDate(), LocalDate.now());
+        LocalDate date = parse(req.getTradeDate(), LocalDate.now(com.emotion.service.TradingCalendar.ZONE));
         String type = req.getNodeType().trim().toUpperCase();
 
         NodeDetect exist = nodeMapper.selectOne(new LambdaQueryWrapper<NodeDetect>()
@@ -467,7 +502,7 @@ public class WaveRiderController {
  @RequestParam String from, @RequestParam String to) {
         configService.requireStrategy(strategyId);
         return ApiResponse.ok(RuleMask.omitKeys(
-                reviewService.review(strategyId, parse(from, LocalDate.now()), parse(to, LocalDate.now())),
+                reviewService.review(strategyId, parse(from, LocalDate.now(com.emotion.service.TradingCalendar.ZONE)), parse(to, LocalDate.now(com.emotion.service.TradingCalendar.ZONE))),
                 "entryGapMax", "entryPriceBasis"));
     }
 
@@ -478,7 +513,7 @@ public class WaveRiderController {
  @RequestParam(required = false, defaultValue = "md") String format) {
         configService.requireStrategy(strategyId);
         LocalDate target = (date == null || date.trim().isEmpty())
-                ? latestCandidateDate(strategyId) : parse(date, LocalDate.now());
+                ? latestCandidateDate(strategyId) : parse(date, LocalDate.now(com.emotion.service.TradingCalendar.ZONE));
         List<CandidateStock> rows = target == null ? new ArrayList<CandidateStock>()
                 : candidateMapper.listOfDay(strategyId, target);
         nodeService.tagCandidates(rows);
@@ -491,6 +526,17 @@ public class WaveRiderController {
         out.put("filename", "waverider-" + target + (csv ? ".csv" : ".md"));
         out.put("content", csv ? toCsv(target, rows) : toMd(target, rows));
         return ApiResponse.ok(out);
+    }
+
+    private void maskCandidateRules(List<CandidateStock> rows) {
+        if (RuleMask.canSeeRules()) return;
+        for (CandidateStock row : rows) {
+            Map<String, Object> raw = parseJson(row.getFilterDetailJson());
+            Map<String, Object> results = new LinkedHashMap<>();
+            if (raw != null && raw.containsKey("seal_ratio")) results.put("seal_ratio", raw.get("seal_ratio"));
+            if (raw != null && raw.containsKey("temperature")) results.put("temperature", raw.get("temperature"));
+            row.setFilterDetailJson(results.isEmpty() ? null : toJson(results));
+        }
     }
 
     // ------------------------------------------------------------------ 内部
@@ -679,11 +725,7 @@ public class WaveRiderController {
     }
 
     private LocalDate latestCandidateDate(Long strategyId) {
-        CandidateStock top = candidateMapper.selectOne(new LambdaQueryWrapper<CandidateStock>()
-                .eq(CandidateStock::getStrategyId, strategyId)
-                .orderByDesc(CandidateStock::getTradeDate)
-                .last("LIMIT 1"));
-        return top == null ? null : top.getTradeDate();
+        return candidateMapper.latestPublishedDate(strategyId);
     }
 
     private String toJson(Object o) {

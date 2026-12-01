@@ -11,7 +11,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -46,15 +45,18 @@ public class ReviewObjectiveTask implements ManagedTask {
     private final MarketStockMapper marketStockMapper;
     private final ReviewFetchService reviewFetchService;
     private final DailyRecordService dailyRecordService;
+    private final com.emotion.waverider.WaveRiderEngine waveRider;
 
     public ReviewObjectiveTask(TradingHolidayMapper tradingHolidayMapper,
                                MarketStockMapper marketStockMapper,
                                ReviewFetchService reviewFetchService,
-                               DailyRecordService dailyRecordService) {
+                               DailyRecordService dailyRecordService,
+                               com.emotion.waverider.WaveRiderEngine waveRider) {
         this.tradingHolidayMapper = tradingHolidayMapper;
         this.marketStockMapper = marketStockMapper;
         this.reviewFetchService = reviewFetchService;
         this.dailyRecordService = dailyRecordService;
+        this.waveRider = waveRider;
     }
 
     @Override
@@ -108,6 +110,13 @@ public class ReviewObjectiveTask implements ManagedTask {
                     today, pools.getZtCount(), e.getMessage()));
         }
 
+        try {
+            waveRider.refreshMissingPositions(today);
+        } catch (RuntimeException e) {
+            log.error("{} 客观评分已入库，候选仓位补写失败", today, e);
+            return TaskResult.fail(today + " 客观评分已入库，候选仓位补写失败");
+        }
+
         return TaskResult.ok(String.format(
                 "%s 客观数据已录入：就绪 %d 项 / 警告 %d 项 / 失败 %d 项，涨停 %d 家；"
                         + "复盘记录 %s（主观十三项与持仓未动）",
@@ -136,11 +145,6 @@ public class ReviewObjectiveTask implements ManagedTask {
     }
 
     private boolean isTradingDay(LocalDate date) {
-        DayOfWeek dow = date.getDayOfWeek();
-        if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) {
-            return false;
-        }
-        List<LocalDate> holidays = tradingHolidayMapper.listBetween(date, date);
-        return holidays == null || holidays.isEmpty();
+        return com.emotion.service.TradingCalendar.isTradingDay(tradingHolidayMapper, date);
     }
 }

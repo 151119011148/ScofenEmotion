@@ -436,7 +436,7 @@
         <template v-if="isNarrow">
           <el-empty v-if="!lifecycleRows.length" description="台账还没有记录；在每日复盘页录入持仓后这里自动聚合" :image-size="60" />
           <div v-else class="m-cards">
-            <div v-for="row in lifecycleRows" :key="row.stockCode" class="m-card">
+            <div v-for="row in lifecycleRows" :key="row.lifeKey" class="m-card">
               <div class="mc-head">
                 <span class="mc-name">
                   <span class="nm-text tape-link" @click="openStockTape(row.stockCode, row.stockName, row.lastRow.tradeDate)">{{ row.stockName }}</span>
@@ -466,7 +466,7 @@
                 </div>
               </div>
               <div class="mc-act">
-                <el-button size="small" text type="primary" @click="toggleLife(row.stockCode)">
+                <el-button size="small" text type="primary" @click="toggleLife(row.lifeKey)">
                   {{ openLives.has(row.stockCode) ? '收起' : '展开' }}时间轴（{{ row.timeline.length }}）
                 </el-button>
                 <el-button v-if="row.status === '持仓'" size="small" plain type="warning" @click="openClearDialog(row)">编辑卖出</el-button>
@@ -715,6 +715,7 @@ import { recordApi } from '../api/modules'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useTradingCalendar } from '../utils/tradingCalendar'
 import { useNarrow } from '../utils/narrowScreen'
+import { marketToday, shiftDate } from '../utils/marketDates'
 import { openStockTape } from '../utils/stockTape'
 import { pnlOf, yuan, qtyText, realizedOf } from '../utils/money'
 
@@ -821,11 +822,7 @@ function discClass(v) {
 }
 
 /** 本地日期（非 UTC）：toISOString 在 0-8 点会掉到昨天，这里按本地时区拼。 */
-function localToday() {
-  const d = new Date()
-  const p = (n) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
-}
+const localToday = marketToday
 
 /** 一行转成整日替换的 payload：改动优先，缺省补 null（少一个键＝那一列被抹掉）。 */
 function payloadOf(r) {
@@ -843,46 +840,48 @@ const pendingMoves = computed(() => todayRows.value.filter(r => {
   return !!e && e.status === '今日清仓' && r.tradeDate < localToday()
 }))
 
+async function checkSourceRevision(date, rows) {
+  const { data } = await recordApi.positionEditor(date)
+  const fingerprints = (list) => JSON.stringify(list.map(r => [r.id, r.executed, r.actualAction]))
+  if (fingerprints(data.rows) !== fingerprints(rows)) {
+    ElMessage.error('台账已被更新，请刷新后再保存')
+    return null
+  }
+  return data.revision
+}
+
 async function saveEdits() {
   const date = latestDate.value
-  if (!date || !edits.size) return
+  if (!date || !edits.size || saving.value) return
   const today = localToday()
+  const source = todayRows.value
+  const moves = pendingMoves.value
   saving.value = true
   try {
-    if (!pendingMoves.value.length) {
-      const payload = todayRows.value.map(payloadOf)
-      await recordApi.savePositions(date, payload)
-      edits.clear()
-      ElMessage.success(`已整日重写 ${date} 的 ${payload.length} 行（旧行已自动快照）`)
+    const revision = await checkSourceRevision(date, source)
+    if (!revision) return
+    if (!moves.length) {
+      await recordApi.replacePositionEditor(date, source.map(payloadOf), revision)
+      ElMessage.success('台账已保存')
     } else {
-      const movedIds = new Set(pendingMoves.value.map(r => r.id))
-      // 旧快照日：被搬走的行恢复「持仓中」，清仓属性还原为原值；其余编辑照常保留
-      const oldPayload = todayRows.value.map(r => {
-        const o = {}
-        POS_KEYS.forEach(k => {
-          o[k] = movedIds.has(r.id) && CLEAR_KEYS.includes(k)
-            ? (r[k] === undefined ? null : r[k])
-            : (fieldOf(r, k) === undefined ? null : fieldOf(r, k))
-        })
-        if (movedIds.has(r.id)) o.status = '持仓中'
-        return o
+      const movedIds = new Set(moves.map(r => r.id))
+      const sourceRows = source.map(r => {
+        const row = payloadOf(r)
+        if (movedIds.has(r.id)) {
+          row.status = '持仓中'
+          for (const key of CLEAR_KEYS) row[key] = r[key] ?? null
+        }
+        return row
       })
-      // 今天：已有行原样带上；搬过去的行按当前视图复制成今天的清仓行
-      const newPayload = rows.value.filter(r => r.tradeDate === today).map(payloadOf)
-      for (const r of pendingMoves.value) {
-        const o = payloadOf(view(r))
-        o.status = '今日清仓'
-        const dup = newPayload.find(x => x.stockCode === r.stockCode)
-        if (dup) Object.assign(dup, o)   // 今天已有该标的的行：并入，不重复建行
-        else newPayload.push(o)
-      }
-      await recordApi.savePositions(date, oldPayload)
-      await recordApi.savePositions(today, newPayload)
-      edits.clear()
-      ElMessage.success(`清仓已记到今天 ${today}（${pendingMoves.value.length} 行），${date} 快照恢复持仓中`)
+      await recordApi.recordExits({
+        sourceDate: date, sellDate: today, sourceRevision: revision,
+        sourceRows, exits: moves.map(payloadOf)
+      })
+      ElMessage.success('清仓已记入 ' + today)
     }
+    edits.clear()
     await loadAll()
-  } catch (e) { /* 拦截器已弹：改动留着，别让人重敲一遍 */ } finally { saving.value = false }
+  } catch (e) { /* 拦截器已弹，保留编辑内容 */ } finally { saving.value = false }
 }
 
 /** 顶部卡：持仓均值浮动。 */
@@ -895,9 +894,7 @@ const holdingStatSub = computed(() => {
 const holdingPctSub = computed(() => holdingRows.value.map(r => r.stockName).join(' · ') || '无持仓')
 
 function withinDays(list, days) {
-  const cutoff = new Date()
-  cutoff.setDate(cutoff.getDate() - days)
-  const cutoffStr = cutoff.toISOString().slice(0, 10)
+  const cutoffStr = shiftDate(marketToday(), -days)
   return list.filter(r => r.tradeDate >= cutoffStr)
 }
 /**
@@ -985,12 +982,15 @@ const hasPlanColumns = computed(() => nextDayDecisions.value.some(r => r.planOpe
  * 持有天数=去重快照日数；已实现额=该标的各笔有成交价的卖出相加。
  */
 const lifecycleRows = computed(() => {
-  const map = new Map()
+  const open = new Map()
+  const groups = []
   for (const r of rows.value) {
-    let g = map.get(r.stockCode)
+    let g = open.get(r.stockCode)
     if (!g) {
       g = { stockCode: r.stockCode, stockName: r.stockName, industry: '', boardNum: null, buyDate: r.tradeDate, sellDate: '', exits: [], timeline: [], lastRow: r }
-      map.set(r.stockCode, g)
+      g.lifeKey = r.stockCode + "|" + r.tradeDate
+      open.set(r.stockCode, g)
+      groups.push(g)
     }
     if (r.tradeDate < g.buyDate) g.buyDate = r.tradeDate
     if (r.industry) g.industry = r.industry
@@ -1000,8 +1000,9 @@ const lifecycleRows = computed(() => {
     if (r.sellPrice !== null && r.sellPrice !== undefined && Number(r.sellPrice) > 0) g.exits.push(r)
     g.timeline.push(r)
     g.lastRow = r
+    if (r.status === "今日清仓") open.delete(r.stockCode)
   }
-  return Array.from(map.values()).map(g => {
+  return groups.map(g => {
     const dates = new Set(g.timeline.map(t => t.tradeDate))
     const scores = g.timeline.map(t => t.disciplineScore).filter(v => v != null)
     const floats = g.timeline.map(t => t.floatPct).filter(v => v != null)
@@ -1127,32 +1128,15 @@ async function saveClear() {
   if (q > 0 && s > q) { ElMessage.warning('卖出量不能大于股数'); return }
   clearDlg.saving = true
   try {
-    // 取回卖出日当天现有行，原样 round-trip（payloadOf 带全 POS_KEYS，少一个键＝那列被抹掉）
-    const res = await recordApi.getPositions(sellDate)
-    const existing = Array.isArray(res.data) ? res.data : []
-    const arr = existing.map(payloadOf)
-    const clear = {
-      stockCode: target.stockCode,
-      stockName: base.stockName || target.stockName,
-      costPrice: base.costPrice ?? null,
-      currentPrice: base.currentPrice ?? null,
-      quantity: base.quantity ?? null,
-      floatPct: base.floatPct ?? null,
-      industry: base.industry ?? null,
-      boardNum: base.boardNum ?? null,
-      sellPrice: sellPrice ?? null,
-      sellQty: sellQty ?? null,
-      status: '今日清仓',
-      executed: 0,
-      actualAction: null
-    }
-    const full = {}
-    POS_KEYS.forEach(k => { full[k] = clear[k] === undefined ? null : clear[k] })
-    const i = arr.findIndex(r => r.stockCode === target.stockCode)
-    if (i >= 0) arr[i] = { ...arr[i], ...full }   // 卖出日已有该标的行：并入，不重复建行
-    else arr.push(full)
-    await recordApi.savePositions(sellDate, arr)
-    ElMessage.success(`「${target.stockName}」清仓已记到 ${sellDate}`)
+    const sourceDate = base.tradeDate
+    const sourceRows = rows.value.filter(r => r.tradeDate === sourceDate)
+    const revision = await checkSourceRevision(sourceDate, sourceRows)
+    if (!revision) return
+    await recordApi.recordExits({
+      sourceDate, sellDate, sourceRevision: revision,
+      exits: [{ stockCode: target.stockCode, sellPrice: sellPrice ?? null, sellQty }]
+    })
+    ElMessage.success('清仓已记入 ' + sellDate)
     clearDlg.open = false
     await loadAll()
   } catch (e) { /* 拦截器已弹后端校验错；弹窗留着让人改 */ } finally { clearDlg.saving = false }

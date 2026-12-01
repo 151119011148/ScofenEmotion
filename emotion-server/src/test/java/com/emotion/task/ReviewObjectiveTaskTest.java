@@ -57,7 +57,8 @@ class ReviewObjectiveTaskTest {
         marketStockMapper = mock(MarketStockMapper.class);
         fetchService = mock(ReviewFetchService.class);
         recordService = mock(DailyRecordService.class);
-        task = new ReviewObjectiveTask(holidayMapper, marketStockMapper, fetchService, recordService);
+        task = new ReviewObjectiveTask(holidayMapper, marketStockMapper, fetchService, recordService,
+                mock(com.emotion.waverider.WaveRiderEngine.class));
 
         when(holidayMapper.listBetween(any(), any())).thenReturn(Collections.emptyList());
         when(marketStockMapper.countPools(any())).thenReturn(pools(57, 12));

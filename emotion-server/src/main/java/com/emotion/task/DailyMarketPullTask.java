@@ -10,7 +10,6 @@ import com.emotion.service.MarketDataService;
 import com.emotion.vo.MarketSnapshotVO;
 import org.springframework.stereotype.Component;
 
-import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
@@ -77,12 +76,7 @@ public class DailyMarketPullTask implements ManagedTask {
     }
 
     private boolean isTradingDay(LocalDate date) {
-        DayOfWeek dow = date.getDayOfWeek();
-        if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) {
-            return false;
-        }
-        List<LocalDate> holidays = tradingHolidayMapper.listBetween(date, date);
-        return holidays == null || holidays.isEmpty();
+        return com.emotion.service.TradingCalendar.isTradingDay(tradingHolidayMapper, date);
     }
 
     private String summary(MarketSnapshotVO vo) {

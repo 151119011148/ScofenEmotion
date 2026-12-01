@@ -104,7 +104,21 @@ public class ReviewFetchService {
      * 跑完整 T1-T8。{@code sink} 会收到每个任务一次 "running" 起手 + 一次终结状态，
      * 末尾会收到一个汇总 "done" 事件。结束后把当日编排状态落档到 {@code t_review_fetch}。
      */
+    private final java.util.Set<LocalDate> activeDates = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     public void runFetch(LocalDate date, Consumer<Event> sink) {
+        if (date == null) throw new IllegalArgumentException("请选择交易日");
+        if (!activeDates.add(date)) {
+            throw new com.emotion.exception.BizException("该交易日已有行情拉取任务，请刷新进度");
+        }
+        try {
+            fetchDay(date, sink);
+        } finally {
+            activeDates.remove(date);
+        }
+    }
+
+    private void fetchDay(LocalDate date, Consumer<Event> sink) {
         List<Event> all = new ArrayList<>();
         Consumer<Event> record = e -> {
             all.add(e);

@@ -59,7 +59,7 @@
         <h3>五维评分</h3>
         <span class="header-spacer"></span>
         <ScoreChip :score="score.total" label="总分" />
-        <el-button v-if="userStore.isSuperAdmin" type="primary" :loading="saving" :disabled="!form.tradeDate" @click="handleSave">
+        <el-button v-if="userStore.isSuperAdmin" type="primary" :loading="saving" :disabled="!formReady || saving" @click="handleSave">
           💾 保存复盘
         </el-button>
       </div>
@@ -405,7 +405,7 @@
             <el-button size="small" plain :loading="fillingPrice" @click="fillCurrentPrices">补现价</el-button>
             <el-button size="small" plain @click="openImportDialog">批量带入</el-button>
             <el-button size="small" @click="addPositionRow">加一行</el-button>
-            <el-button size="small" type="primary" plain :loading="savingPos" :disabled="!posDirty" @click="savePositions">
+            <el-button size="small" type="primary" plain :loading="savingPos" :disabled="!positionsReady || !posDirty || savingPos" @click="savePositions">
               保存台账
             </el-button>
           </div>
@@ -673,15 +673,15 @@ const components = { EditableStatCard, ReadinessBadge, ScoreChip, Stat }
 /* ======================================================================= */
 /* 状态                                                                    */
 /* ======================================================================= */
-const form = reactive({
-  tradeDate: new Date().toLocaleDateString('en-CA'),
+const formDefaults = {
   maxConsecutiveLimit: null, limitUpCount: null, limitDownCount: null,
   yesterdayLimitPremium: null, brokenBoardRate: null, bigLossCount: null,
   totalVolume: null, upCount: null, downCount: null,
   manualSectorLimitUpCount: null, manualLadderCompleteScore: null, manualSectorPremiumPct: null,
   manualThemePersistenceDays: null, manualFirstPremiumPct: null, manualFirstSealedRate: null,
   manualAnchorSupervisionDiscount: null, manualTopHighTurnoverPct: null, manualTopHighBreak: null
-})
+}
+const form = reactive({ tradeDate: new Date().toLocaleDateString('en-CA'), ...formDefaults })
 
 /* 五维 dashboard（/api/review/detail） */
 const dashboard = ref(null)
@@ -812,11 +812,6 @@ function initTradingDay() {
 const ebbActive = computed(() => savedRecord.value?.forcedEbb === 1)
 const ebbReason = computed(() => savedRecord.value?.forcedEbbReason || '')
 
-const FORM_OWNED_KEYS = ['upCount', 'downCount',
-  'manualSectorLimitUpCount', 'manualLadderCompleteScore', 'manualSectorPremiumPct',
-  'manualThemePersistenceDays', 'manualFirstPremiumPct', 'manualFirstSealedRate',
-  'manualAnchorSupervisionDiscount', 'manualTopHighTurnoverPct', 'manualTopHighBreak']
-
 /** 复盘页那枚带名与仪表盘同源：库里落的还是绝对四条线，同一天的两处不能说两种话。 */
 const headBand = computed(() =>
   bandOfPoint(score.value?.temperature, score.value?.scoredDims, score.value?.stage))
@@ -841,20 +836,25 @@ function pendNeedsPrice(action) {
   return !!action && action !== '持有不动'
 }
 
+let recordLoad = 0
 async function loadRecord(date) {
+  const request = ++recordLoad
   formReady.value = false
   recordId.value = null
   savedRecord.value = null
+  Object.assign(form, formDefaults)
   if (!date) return
   try {
     const res = await recordApi.getByDate(date)
-    if (res.data) {
-      fillForm(res.data)
-      recordId.value = res.data.id
-      savedRecord.value = res.data
+    if (request !== recordLoad || form.tradeDate !== date) return
+    const data = res.data
+    if (data) {
+      for (const k of Object.keys(formDefaults)) form[k] = data[k] ?? formDefaults[k]
+      recordId.value = data.id
+      savedRecord.value = data
     }
     formReady.value = true
-  } catch (e) { /* 读不回就不发人工键（见 formReady） */ }
+  } catch (e) { /* 保存保持禁用，直到该日成功加载 */ }
 }
 
 async function loadDashboard(date) {
@@ -886,6 +886,10 @@ function handleDateChange(date) {
     return
   }
   loadedDate.value = date
+  posRows.value = []
+  posSnapshot.value = '[]'
+  positionRevision.value = null
+  clearUndo()
   dashboard.value = null
   fetchTasks.value = []
   fetchOverall.value = ''
@@ -956,30 +960,21 @@ async function autoScore(date) {
   if (!date) return
   try {
     const res = await reviewApi.save({ tradeDate: date })
+    if (form.tradeDate !== date) return
     savedRecord.value = res.data
     recordId.value = res.data?.id || null
-    formReady.value = true
   } catch (e) { /* 自动落库失败不阻塞拉取流程 */ }
   // 落没落成都要刷：读的是库里现状，落库失败时页面至少还能看见拉到的客观数
   await loadDashboard(date)
 }
 
-function fillForm(data) {
-  Object.keys(form).forEach(k => { if (data[k] !== null && data[k] !== undefined) form[k] = data[k] })
-}
-function payload() {
-  const body = { ...form }
-  Object.keys(body).forEach(k => { if (body[k] === undefined) body[k] = null })
-  if (!formReady.value) FORM_OWNED_KEYS.forEach(k => delete body[k])
-  return body
-}
-
 async function handleSave() {
   const date = form.tradeDate
-  if (!date) return
+  if (!date || !formReady.value || saving.value) return
   saving.value = true
   try {
-    const res = await reviewApi.save(payload())
+    const res = await reviewApi.save({ ...form })
+    if (form.tradeDate !== date) return
     savedRecord.value = res.data
     recordId.value = res.data?.id || null
     formReady.value = true
@@ -1075,6 +1070,9 @@ function toPayload(rows) {
 function posFingerprint() { return JSON.stringify(toPayload(posRows.value)) }
 
 const posSnapshot = ref('[]')
+const positionsReady = ref(false)
+const positionRevision = ref(null)
+let positionsLoad = 0
 const posDirty = computed(() => posFingerprint() !== posSnapshot.value)
 
 /* ---- 撤销：保存/删行都不再拦确认弹窗，改成事后可撤销 ---- */
@@ -1149,45 +1147,55 @@ function tierCount(row) {
 
 async function savePositions() {
   const date = form.tradeDate
-  if (!date) return
+  if (!date || !positionsReady.value || savingPos.value) return false
   const keep = posRows.value.filter(r => (r.stockCode || '').trim())
-  const dropped = posRows.value.length - keep.length
-  if (dropped > 0) ElMessage.warning('有 ' + dropped + ' 行没填股票代码，不会保存')
-  if (!keep.length) { ElMessage.warning('没有可保存的持仓行'); return }
+  if (keep.length !== posRows.value.length) {
+    ElMessage.warning('请填写股票代码或移除空行')
+    return false
+  }
   savingPos.value = true
   try {
-    const before = posRows.value.slice()
-    await recordApi.savePositions(date, toPayload(keep))
-    // 整表替换前服务端已把旧行快照进 t_position_history，
-    // 所以拦一道确认弹窗是多余的——改成保存后给一次撤销（撤销=原样再存一次）。
-    pushUndo('台账已保存', () => restoreRows(before, date))
-    ElMessage.success('持仓台账已存（旧行已自动快照）')
+    const res = await recordApi.replacePositionEditor(date, toPayload(keep), positionRevision.value)
+    if (form.tradeDate !== date) return true
+    const previous = res.data.rows
+    const revision = res.data.revision
     await loadPositions(date)
+    if (form.tradeDate === date && positionRevision.value === revision) {
+      pushUndo('台账已保存', () => restoreRows(previous, date, revision))
+    }
+    ElMessage.success('持仓台账已存')
     loadPendingCarry(date)
-  } catch (e) { /* 拦截器已弹 */ } finally { savingPos.value = false }
+    return true
+  } catch (e) {
+    return false
+  } finally {
+    savingPos.value = false
+  }
 }
-async function restoreRows(rows, date) {
+async function restoreRows(rows, date, revision) {
   try {
-    await recordApi.savePositions(date, toPayload(rows.filter(r => (r.stockCode || '').trim())))
-    await loadPositions(date)
+    await recordApi.replacePositionEditor(date, toPayload(rows), revision)
+    if (form.tradeDate === date) await loadPositions(date)
     ElMessage.success('已撤销到保存前')
   } catch (e) { /* 拦截器已弹 */ }
 }
 
-/* 加载某日持仓台账回填编辑表；顺带把指纹存下来作为脏检查基线 */
 async function loadPositions(date) {
-  const res = await recordApi.getPositions(date).catch(() => null)
-  if (form.tradeDate !== date) return
-  posRows.value = (res?.data || []).map((r) => {
+  const request = ++positionsLoad
+  positionsReady.value = false
+  const res = await recordApi.positionEditor(date).catch(() => null)
+  if (request !== positionsLoad || form.tradeDate !== date || !res?.data) return
+  posRows.value = res.data.rows.map(r => {
     const row = blankRow(r.status || '持仓中')
-    POS_KEYS.forEach(k => { row[k] = r[k] === undefined || r[k] === null ? row[k] : r[k] })
-    // 服务端读取期派生的成本基准：只用来算「已实现」显示，不进 POS_KEYS（不发回服务端，也不参与脏检查）
-    row.basisCost = r.basisCost == null ? null : r.basisCost
+    POS_KEYS.forEach(k => { row[k] = r[k] ?? row[k] })
+    row.basisCost = r.basisCost ?? null
     row.id = r.id || null
     return row
   })
+  positionRevision.value = res.data.revision
   posSnapshot.value = posFingerprint()
   clearUndo()
+  positionsReady.value = true
 }
 
 const holdingRows = computed(() => posRows.value.filter((r) => !r.status || r.status === '持仓中'))
@@ -1455,6 +1463,7 @@ const pickerDate = ref(form.tradeDate)
 watch(() => form.tradeDate, (v) => { if (pickerDate.value !== v) pickerDate.value = v })
 watch(pickerDate, async (v) => {
   if (!v || v === form.tradeDate) return
+  if (savingPos.value || saving.value) { pickerDate.value = form.tradeDate; return }
   if (posDirty.value) {
     try {
       await ElMessageBox.confirm(
@@ -1465,7 +1474,7 @@ watch(pickerDate, async (v) => {
           distinguishCancelAndClose: true, type: 'warning'
         }
       )
-      await savePositions()
+      if (!await savePositions()) { pickerDate.value = form.tradeDate; return }
     } catch (e) {
       if (e === 'close') { pickerDate.value = form.tradeDate; return }   // 关窗口 = 取消切换
     }

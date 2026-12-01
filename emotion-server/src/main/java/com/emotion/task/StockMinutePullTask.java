@@ -10,7 +10,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -119,11 +118,6 @@ public class StockMinutePullTask implements ManagedTask {
     }
 
     private boolean isTradingDay(LocalDate date) {
-        DayOfWeek dow = date.getDayOfWeek();
-        if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) {
-            return false;
-        }
-        List<LocalDate> holidays = tradingHolidayMapper.listBetween(date, date);
-        return holidays == null || holidays.isEmpty();
+        return com.emotion.service.TradingCalendar.isTradingDay(tradingHolidayMapper, date);
     }
 }

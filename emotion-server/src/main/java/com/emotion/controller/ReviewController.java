@@ -106,7 +106,7 @@ public class ReviewController {
                             TopicHeatService topicHeatService,
                             TencentClient tencent,
                             ObjectMapper json,
-                            @Qualifier("marketExecutor") ExecutorService executor) {
+                            @Qualifier("marketOrchestrator") ExecutorService executor) {
         this.reviewFetchService = reviewFetchService;
         this.indexCloseStore = indexCloseStore;
         this.marketDailyStore = marketDailyStore;

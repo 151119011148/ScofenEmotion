@@ -92,6 +92,9 @@ export const recordApi = {
    * 预判与对答案没有编辑口了：{@code t_prediction} 只由那天导入的 md 整日替换（PLAN 与 ANSWER 一起换）。
    */
   savePositions: (date, rows) => api.put('/records/positions', rows, { params: { date } }),
+  positionEditor: (date) => api.get('/records/positions/editor', { params: { date } }),
+  replacePositionEditor: (date, rows, revision) => api.put('/records/positions/editor', rows, { params: { date, revision } }),
+  recordExits: (payload) => api.post('/records/positions/exits', payload),
   getPositions: (date) => api.get('/records/positions', { params: { date }, skipErrorToast: true }),
   // 外溢①：仪表盘「待裁决」卡，取最近一条未执行决策
   latestPendingPosition: (before) => api.get('/records/positions/pending/latest', { params: { before }, skipErrorToast: true }),
@@ -173,8 +176,8 @@ export const leaderApi = {
 
 export const marketApi = {
   // 后端拉行情最长 12s，实例默认 10s 会先超时弹红条，这里必须单独放宽
-  snapshot: (date, refresh = false) =>
-    api.get('/market/snapshot', { params: { date, refresh }, timeout: 25000 }),
+  snapshot: (date) => api.get('/market/snapshot', { params: { date } }),
+  refreshSnapshot: (date) => api.post('/market/snapshot', null, { params: { date, refresh: true }, timeout: 25000 }),
   // 明细是本地表，不打上游，用默认超时即可。取砸了只空掉复盘页那排大面 chips，不弹红条
   stocks: (date) => api.get('/market/stocks', { params: { date }, skipErrorToast: true }),
   // 大盘生态页·五大指数（公开表 t_index_close）；不传日期后端回落最近交易日

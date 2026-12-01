@@ -12,7 +12,6 @@ import com.emotion.service.AnchorService;
 import com.emotion.service.IntradayStore;
 import org.springframework.stereotype.Component;
 
-import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -147,11 +146,6 @@ public class AuctionSnapshotTask implements ManagedTask {
     }
 
     private boolean isTradingDay(LocalDate date) {
-        DayOfWeek dow = date.getDayOfWeek();
-        if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) {
-            return false;
-        }
-        List<LocalDate> holidays = tradingHolidayMapper.listBetween(date, date);
-        return holidays == null || holidays.isEmpty();
+        return com.emotion.service.TradingCalendar.isTradingDay(tradingHolidayMapper, date);
     }
 }

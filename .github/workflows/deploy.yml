@@ -1,72 +1,96 @@
 name: deploy
 
-# ============================================================================
-# 一键发版到阿里云（Alibaba Cloud Linux 方案，走 deploy/alinux/deploy.sh）
-#
-# 触发：push 到 main，或手动在 Actions 页面点 "Run workflow"。
-#
-# 需要在 GitHub 仓库 Settings → Secrets → Actions 里配置：
-#   ALINUX_HOST        服务器公网 IP      （GitHub Actions secret）
-#   ALINUX_SSH_USER    登录用户名         （root）
-#   ALINUX_SSH_PASS    登录密码           【必填，alinux 走密码 SSH（expect 能读 password 登录）】
-#   ALINUX_MYSQL_PASS  服务器 MySQL root 密码（可选；留空则自动读服务器 /root/mysql_pass.txt）
-#
-# 说明：
-#   · 与 Ubuntu 方案不同，alinux 不用 SSH 私钥（webfactory/ssh-agent），改为传 SSH 密码环境变量。
-#   · alinux 脚本依赖 expect（密码 SSH 驱动），runner 上现装。
-#   · deploy.sh 内部会 ①本机构建 ②上传 ③建库导入 ④起后端 ⑤配前端 ⑥健康检查（幂等可重跑）。
-#   · 每次部署会自动生成全新 JWT 签名密钥并上传，线上用户发版后需重新登录（属预期行为）。
-#
-# 关于 SKIP_DB_INIT：仓库里的 deploy/init_full.sql 是**本地库**某天中午的快照，
-# 对每张表都 DROP TABLE IF EXISTS。不设这个开关，push 到 main 就等于把线上数据
-# 退回那份快照——服务器自己 nightly daily_market_pull / waverider_daily_scan 攒的
-# 数据会一起没掉。所以发版一律只发代码。
-# 确实要重建整库时（换新机、或主动回滚到快照）到服务器上手动跑：
-#   mysql -uroot -p"$(grep -o 'PASS=[^ ]*' /root/mysql_pass.txt | cut -d= -f2)" < /tmp/init_full.sql
-# ============================================================================
 on:
+  pull_request:
   push:
-    branches: [main]
+    branches: [main, 'codex/**']
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: scofen-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  deploy:
+  verify:
     runs-on: ubuntu-latest
-    # 把 secrets 透传给 deploy.sh（脚本认这些环境变量）
-    env:
-      ALINUX_HOST:       ${{ secrets.ALINUX_HOST }}
-      ALINUX_SSH_USER:   ${{ secrets.ALINUX_SSH_USER }}
-      ALINUX_SSH_PASS:   ${{ secrets.ALINUX_SSH_PASS }}
-      ALINUX_MYSQL_PASS: ${{ secrets.ALINUX_MYSQL_PASS }}
-      SKIP_DB_INIT:      '1'
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: integration-only
+          MYSQL_ROOT_HOST: '%'
+          MYSQL_DATABASE: emotion_dashboard
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost --silent"
+          --health-interval=5s --health-timeout=5s --health-retries=20
 
     steps:
       - uses: actions/checkout@v4
-
-      # JDK8 + Maven：后端构建与依赖缓存
       - uses: actions/setup-java@v4
         with:
           java-version: '8'
           distribution: temurin
           cache: maven
           cache-dependency-path: emotion-server/pom.xml
-
-      # Node + npm：前端构建与依赖缓存
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: npm
           cache-dependency-path: emotion-web/package-lock.json
+      - name: 后端测试与打包
+        run: mvn -B -ntp verify
+        working-directory: emotion-server
+      - name: 新库、旧库基线与生产配置启动验证
+        env:
+          CI_MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: bash scripts/smoke_release.sh
+      - name: 前端生产构建
+        working-directory: emotion-web
+        run: |
+          npm ci
+          npm test
+          npm run build
+          printf '%s\n' "$GITHUB_SHA" > dist/release.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: |
+            emotion-server/target/emotion-server-*.jar
+            emotion-web/dist
+          if-no-files-found: error
 
-      # alinux 走密码 SSH，expect 是 deploy.sh 远程执行/上传的引擎，必须现装
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: verify
+    runs-on: ubuntu-latest
+    env:
+      ALINUX_HOST: ${{ secrets.ALINUX_HOST }}
+      ALINUX_SSH_USER: ${{ secrets.ALINUX_SSH_USER }}
+      ALINUX_SSH_PASS: ${{ secrets.ALINUX_SSH_PASS }}
+      ALINUX_MYSQL_PASS: ${{ secrets.ALINUX_MYSQL_PASS }}
+      SKIP_DB_INIT: '1'
+      RELEASE_ARTIFACT_DIR: ${{ github.workspace }}/release
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: 检查生产部署配置
+        run: |
+          for key in ALINUX_HOST ALINUX_SSH_USER ALINUX_SSH_PASS; do
+            if [[ -z "${!key}" ]]; then
+              echo "::error title=缺少生产部署配置::$key 尚未配置"
+              exit 1
+            fi
+          done
       - name: 安装 expect
         run: sudo apt-get update -qq && sudo apt-get install -y -qq expect
-
-      # 前端 build 依赖 node_modules，先按 lock 装齐（deploy.sh 内 build 只跑 vite）
-      - name: 安装前端依赖
-        run: npm ci
-        working-directory: emotion-web
-
-      # 核心：构建 + 部署到阿里云（幂等）
-      - name: 部署到阿里云（deploy/alinux）
+      - name: 发布已验证的产物
         run: bash deploy/alinux/deploy.sh

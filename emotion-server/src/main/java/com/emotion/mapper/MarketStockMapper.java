@@ -6,11 +6,29 @@ import com.emotion.market.PoolCounts;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDate;
 import java.util.List;
 
 public interface MarketStockMapper extends BaseMapper<MarketStock> {
+
+    @Insert("INSERT IGNORE INTO t_market_pool_batch(trade_date) VALUES(#{date})")
+    int ensurePoolBatch(@Param("date") LocalDate date);
+
+    @Select("SELECT closed FROM t_market_pool_batch WHERE trade_date=#{date} FOR UPDATE")
+    Integer lockPoolBatch(@Param("date") LocalDate date);
+
+    @Select("SELECT closed FROM t_market_pool_batch WHERE trade_date=#{date}")
+    Integer poolBatchStatus(@Param("date") LocalDate date);
+
+    @Update("UPDATE t_market_pool_batch SET closed=#{closed}, written_at=NOW() WHERE trade_date=#{date}")
+    int updatePoolBatch(@Param("date") LocalDate date, @Param("closed") boolean closed);
+
+    @Select("SELECT EXISTS(SELECT 1 FROM t_market_stock WHERE trade_date=#{date} "
+            + "AND pool='ZT' AND close_price IS NOT NULL AND change_pct IS NOT NULL)")
+    boolean hasLegacyQuoteRows(@Param("date") LocalDate date);
+
 
     /**
      * 多行 VALUES 一次写一天，而不是逐只 insert：一天三个池 100~200 只，

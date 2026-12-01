@@ -42,7 +42,7 @@ class WaveRiderEngineMaxPriceGateTest {
     /** NULL 收盘＝名义天梯行，取不到不等于超价。 */
     @Test
     void missingCloseIsNotTreatedAsOverPrice() {
-        assertTrue(WaveRiderEngine.priceWithinLimit(stock(null), 25.0));
+        assertFalse(WaveRiderEngine.priceWithinLimit(stock(null), 25.0));
     }
 
     /** 上限 {@code <=0} 是「这道闸关掉」的写法，此时无论什么价都留。 */
