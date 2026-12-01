@@ -21,7 +21,7 @@ deploy/alinux/
 └── README.md            # 本文档
 ```
 
-GitHub Actions 在隔离 MySQL 上验证空库和基线迁移，再将已验证的 jar 与 dist 交给发布任务。数据库结构由 Flyway 管理。日常发版保留线上数据库。新机执行时可显式设置 SKIP_DB_INIT=0 来创建空数据库。
+GitHub Actions 在隔离 MySQL 上验证空库和基线迁移，再将已验证的 jar 与 dist 交给发布任务。数据库结构由 Flyway 管理。生产前端挂在 /emotion/，沿用主机的共享 Nginx 路由。独立根路径部署可将构建和脚本的 EMOTION_PUBLIC_BASE 同时设为 /。日常发版保留线上数据库。新机执行时可显式设置 SKIP_DB_INIT=0 来创建空数据库。
 
 生产凭据放在仓库的 Actions Secrets。必填 ALINUX_HOST、ALINUX_SSH_USER、ALINUX_SSH_PASS，必要时配置 ALINUX_MYSQL_PASS。发版以库连通的 Actuator、首页、发布提交标识和 API 探活为准。失败时脚本尝试恢复前一版应用产物。数据库迁移需要单独制定恢复操作，尤其是有新数据写入时。
 

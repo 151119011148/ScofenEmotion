@@ -51,6 +51,8 @@ jobs:
         run: bash scripts/smoke_release.sh
       - name: 前端生产构建
         working-directory: emotion-web
+        env:
+          EMOTION_PUBLIC_BASE: '/emotion/'
         run: |
           npm ci
           npm test
@@ -74,6 +76,7 @@ jobs:
       ALINUX_SSH_PASS: ${{ secrets.ALINUX_SSH_PASS }}
       ALINUX_MYSQL_PASS: ${{ secrets.ALINUX_MYSQL_PASS }}
       SKIP_DB_INIT: '1'
+      EMOTION_PUBLIC_BASE: '/emotion/'
       RELEASE_ARTIFACT_DIR: ${{ github.workspace }}/release
 
     steps:

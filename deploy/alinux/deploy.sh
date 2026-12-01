@@ -74,6 +74,8 @@ REMOTE_WEB=/var/www/emotion-web  # 前端静态页根目录
 
 PROJECT_ROOT="$(cd "$BASE_DIR/../.." && pwd)"    # emotion 项目根
 RELEASE_SHA="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+PUBLIC_BASE="${EMOTION_PUBLIC_BASE:-/emotion/}"
+case "$PUBLIC_BASE" in /|/emotion/) ;; *) echo "无效的站点路径" >&2; exit 1 ;; esac
 
 TMP_DIR="$(mktemp -d)"                            # 本次部署临时工作目录
 LOG_SSH="$TMP_DIR/remote.log"                     # 远端命令输出留痕
@@ -125,6 +127,7 @@ build() {
     local artifacts=("$RELEASE_ARTIFACT_DIR"/emotion-server/target/emotion-server-*.jar)
     [[ -f "${artifacts[0]}" && -f "$RELEASE_ARTIFACT_DIR/emotion-web/dist/index.html" ]] || die "缺少已验证产物"
     [[ "$(cat "$RELEASE_ARTIFACT_DIR/emotion-web/dist/release.txt")" == "$RELEASE_SHA" ]] || die "构建与发布提交不一致"
+    grep -Fq "src=\"${PUBLIC_BASE}assets/" "$RELEASE_ARTIFACT_DIR/emotion-web/dist/index.html" || die "前端产物路径与发布路径不一致"
     cp "${artifacts[0]}" "$TMP_DIR/emotion-server.jar"
     cp -r "$RELEASE_ARTIFACT_DIR/emotion-web/dist" "$TMP_DIR/web"
     return
@@ -140,7 +143,7 @@ build() {
   local node
   node="$(find_real_node)" || die "本机找不到可用 node"
   log "      使用 node: $node (v$("$node" -v | sed s/^v//))"
-  ( cd "$PROJECT_ROOT/emotion-web" && "$node" node_modules/vite/bin/vite.js build )
+  ( cd "$PROJECT_ROOT/emotion-web" && "$node" node_modules/vite/bin/vite.js build --base "$PUBLIC_BASE" )
   cp -r "$PROJECT_ROOT/emotion-web/dist" "$TMP_DIR/web"
   printf '%s\n' "$RELEASE_SHA" > "$TMP_DIR/web/release.txt"
 }
@@ -303,6 +306,11 @@ server_deploy_frontend() {
                mv \"\$stage/index.html\" $REMOTE_WEB/index.html
                mv \"\$stage/release.txt\" $REMOTE_WEB/release.txt"
 
+  if [[ "$PUBLIC_BASE" == /emotion/ ]]; then
+    remote_exec "test -f /etc/nginx/conf.d/emotion.locations && test \"\$(readlink -f /var/www/emotion)\" = \"\$(readlink -f $REMOTE_WEB)\" && nginx -t"
+    return
+  fi
+
   upload "$CONFIG_DIR/emotion-web.conf" "/tmp/emotion-web.conf"
   remote_exec "if [ -f /etc/nginx/conf.d/emotion-web.conf ]; then cp -p /etc/nginx/conf.d/emotion-web.conf $REMOTE_APP/nginx.previous.$RELEASE_SHA; fi &&
                cp /tmp/emotion-web.conf /etc/nginx/conf.d/emotion-web.conf &&
@@ -323,8 +331,8 @@ backend_health() {
 
 health_check() {
   log "⑥ [6/6] 验证首页、版本和 API"
-  curl -fsS -m 8 "http://$SERVER_IP/" >/dev/null || return 1
-  [[ "$(curl -fsS -m 8 "http://$SERVER_IP/release.txt?version=$RELEASE_SHA")" == "$RELEASE_SHA" ]] || return 1
+  curl -fsS -m 8 "http://$SERVER_IP$PUBLIC_BASE" >/dev/null || return 1
+  [[ "$(curl -fsS -m 8 "http://$SERVER_IP${PUBLIC_BASE}release.txt?version=$RELEASE_SHA")" == "$RELEASE_SHA" ]] || return 1
   [[ "$(curl -s -o /dev/null -m 8 -w '%{http_code}' "http://$SERVER_IP/api/auth/ping")" == 401 ]]
 }
 
@@ -369,7 +377,7 @@ main() {
   health_check
   trap - ERR
 
-  log "部署完成 ✔  浏览器打开 http://$SERVER_IP/"
+  log "部署完成 ✔  浏览器打开 http://$SERVER_IP$PUBLIC_BASE"
   log "远端后端日志: journalctl -u emotion-server -f（生产配置见 $REMOTE_APP/application-local.yml）"
 }
 

@@ -3,6 +3,7 @@ import vue from '@vitejs/plugin-vue'
 
 export default defineConfig({
   plugins: [vue()],
+  base: process.env.EMOTION_PUBLIC_BASE || '/',
   server: {
     // 这台 Windows 机器 localhost 解析在 IPv4/IPv6 间漂移（曾报 EAI_FAIL localhost），
     // 默认会让 dev server 只监听到 ::1，浏览器走 127.0.0.1 时静态资源走缓存、XHR 却 Network Error。
