@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "Smoke check failed at line %s\n" "$LINENO" >&2' ERR
 
 jar=(emotion-server/target/emotion-server-*.jar)
 tmp="$(mktemp -d)"
@@ -24,7 +25,7 @@ export BOOTSTRAP_ADMIN_PASSWORD=integration-password-2026
 export MARKET_DAILY_BAR_ENABLED=false
 
 mysql() {
-  docker exec -e MYSQL_PWD="$MYSQL_PASSWORD" "$CI_MYSQL_CONTAINER" mysql -uroot "$@"
+  docker exec -i -e MYSQL_PWD="$MYSQL_PASSWORD" "$CI_MYSQL_CONTAINER" mysql -uroot "$@"
 }
 
 smoke_business() {
@@ -47,6 +48,7 @@ VALUES ('2025-03-04','990001','Sample A','ZT','Test',3,10,10,100000000,30000000)
 INSERT INTO t_market_pool_batch (trade_date,closed) VALUES ('2025-03-04',1);
 SQL
 
+  echo "Verify ledger revisions and rollback"
   revision="$(request "$base/records/positions/editor?date=2025-03-04" | jq -er '.data.revision')"
   result="$(request -X PUT "$base/records/positions/editor?date=2025-03-04&revision=$revision" \
     -d '[{"stockCode":"990001","quantity":100,"costPrice":9,"status":"持仓中"}]')"
@@ -61,6 +63,7 @@ SQL
   jq -e '.code == 200' <<< "$result" >/dev/null
   request "$base/records/positions/editor?date=2025-03-05" | jq -e '.data.rows[0].status == "今日清仓"' >/dev/null
 
+  echo "Verify scoring provenance and manual stage"
   request "$base/review/save" -d '{"tradeDate":"2025-03-04","stage":"退潮","stageOverridden":1}' |
     jq -e '.code == 200 and .data.stage == "退潮" and (.data.scoreModelVersion | length) == 64' >/dev/null
   request "$base/records/score-detail?date=2025-03-04" |
@@ -68,6 +71,7 @@ SQL
   score="$(request "$base/records/score-history?date=2025-03-04" | jq -er '.data[0].id')"
   request "$base/records/score-history/$score" | jq -e '.data.preview == false' >/dev/null
 
+  echo "Verify atomic candidate publication and history"
   strategy="$(request "$base/waverider/strategies" | jq -er '.data[0].id')"
   result="$(request "$base/waverider/run" -d "{\"strategyId\":$strategy,\"tradeDate\":\"2025-03-04\"}")"
   run="$(jq -er '.data | select(.status=="SUCCESS") | .runId' <<< "$result")"
@@ -82,6 +86,7 @@ SQL
 
 start_and_check() {
   local database="$1" profile="$2" target="$3" task_count="$4" ready=0
+  echo "Start profile=$profile database=$database migration-target=$target"
   local url="jdbc:mysql://127.0.0.1:3306/$database?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai"
   SPRING_DATASOURCE_URL="$url" SPRING_FLYWAY_TARGET="$target" java -jar "${jar[0]}" \
     --spring.profiles.active="$profile" --server.port=18080 > "$tmp/server.log" 2>&1 &
